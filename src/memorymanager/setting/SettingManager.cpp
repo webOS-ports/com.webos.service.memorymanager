@@ -15,6 +15,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "SettingManager.h"
+
+#include <cstdio>
 #include "util/Logger.h"
 
 #include <glib.h>
@@ -47,6 +49,31 @@ void SettingManager::initEnv()
     m_memoryLevelLowExit = 380;
     m_memoryLevelCriticalEnter = 200;
     m_memoryLevelCriticalExit = 230;
+
+    // The levels above are absolute and suit a device with 2 GiB or more. On a smaller one they
+    // are most of what is ever available: an 824 MiB tablet with its UI up has about 350 MiB
+    // available, so it sits in "low" for good, and requireMemory then refuses every launch with
+    // "Failed to reclaim required memory". Scale them with the memory the device has.
+    long totalMiB = 0;
+    FILE *fp = fopen("/proc/meminfo", "r");
+    if (fp) {
+        char line[128];
+        while (fgets(line, sizeof(line), fp)) {
+            long kib;
+            if (sscanf(line, "MemTotal: %ld kB", &kib) == 1) {
+                totalMiB = kib / 1024;
+                break;
+            }
+        }
+        fclose(fp);
+    }
+    const long referenceMiB = 2048;
+    if (totalMiB > 0 && totalMiB < referenceMiB) {
+        m_memoryLevelLowEnter = m_memoryLevelLowEnter * totalMiB / referenceMiB;
+        m_memoryLevelLowExit = m_memoryLevelLowExit * totalMiB / referenceMiB;
+        m_memoryLevelCriticalEnter = m_memoryLevelCriticalEnter * totalMiB / referenceMiB;
+        m_memoryLevelCriticalExit = m_memoryLevelCriticalExit * totalMiB / referenceMiB;
+    }
 }
 
 int SettingManager::getMemoryLevelLowEnter()
