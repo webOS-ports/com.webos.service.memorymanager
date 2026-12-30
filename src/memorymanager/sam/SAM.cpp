@@ -14,6 +14,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#include "setting/SettingManager.h"
 #include "sam/SAM.h"
 #include "MemoryManager.h"
 
@@ -154,12 +155,13 @@ void SAM::handleRunning(const JValue& payload)
     /* Make application vector with up-to-date runningList */
     m_session.m_runtime->clearReservedPid();
     for (JValue item : running.items()) {
-        string appId = "", instanceId = "", appType = "";
+        string appId = "", instanceId = "", appType = "", windowType = "";
         int pid = -1;
 
         JValueUtil::getValue(item, "id", appId);
         JValueUtil::getValue(item, "instanceId", instanceId);
         JValueUtil::getValue(item, "appType", appType);
+        JValueUtil::getValue(item, "defaultWindowType", windowType);
 
         /* If pid not found, keep it in wait list (m_appsWaitToRun) */
         if (!getPid(item, pid))
@@ -167,6 +169,11 @@ void SAM::handleRunning(const JValue& payload)
 
         /* To remove duplicated pid from Service list later */
         m_session.m_runtime->addReservedPid(pid);
+
+        /* Not for closing: the launcher, the system UI, and what has to keep running.
+         * Calls, also those of the Synergy connectors, only ring while the Phone app runs. */
+        if (windowType == "system_ui" || SettingManager::isKeepAliveApp(appId))
+            continue;
 
         /* Move complete app instance to Runtime */
         auto it = m_appsWaitToRun.begin();

@@ -69,18 +69,8 @@ bool MemoryLevelLow::keepLevel(long memAvail)
 
 void MemoryLevelLow::action(string& errorText)
 {
-    MemoryManager* mm = MemoryManager::getInstance();
-    auto sessions = mm->getSessionMonitor().getSessions();
-    int allAppCount = 0;
-
-    for (auto it = sessions.cbegin(); it != sessions.cend(); ++it) {
-        it->second->m_runtime->reclaimMemory(false);
-        allAppCount += it->second->m_runtime->countApp();
-    }
-
-    if (allAppCount == 0) {
-        errorText = "Failed to reclaim required memory. All apps were closed";
-    }
+    // The level change itself is announced, and WebAppMgr drops its caches on it.
+    // Cards are the user's open work: they are only closed when memory is critical.
 }
 
 MemoryLevelCritical::MemoryLevelCritical()

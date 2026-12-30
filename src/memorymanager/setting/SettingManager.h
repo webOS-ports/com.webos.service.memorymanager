@@ -31,6 +31,9 @@ public:
     static bool getSessionEnabled();
     static bool getSingleAppPolicy();
 
+    // Whether LunaAppManager keeps this app running ([KeepAlive] in luna.conf).
+    static bool isKeepAliveApp(const string& appId);
+
     static int getMemoryLevelLowEnter();
     static int getMemoryLevelLowExit();
     static int getMemoryLevelCriticalEnter();
