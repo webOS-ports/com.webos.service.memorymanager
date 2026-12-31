@@ -27,7 +27,8 @@
 #
 # SANITIZER_LIBS names a directory with the sanitizer runtimes of the compiler
 # the tests were built with, for a build that links them dynamically (GCC).
-# GTEST_ARGS is handed to the test binary.
+# GTEST_ARGS is handed to the test binary. MEMORYMANAGER_TESTS_PULSE names an
+# audio server for the test that needs one; see tests/README.md.
 
 set -eu
 
@@ -37,5 +38,5 @@ shift 2
 
 # shellcheck disable=SC2086
 exec "$@" "$SYSROOT/usr/lib/ld-linux-x86-64.so.2" \
-    --library-path "${SANITIZER_LIBS:+$SANITIZER_LIBS:}$SYSROOT/usr/lib" \
+    --library-path "${SANITIZER_LIBS:+$SANITIZER_LIBS:}$SYSROOT/usr/lib:$SYSROOT/usr/lib/pulseaudio" \
     "$BUILD/tests/memorymanager-tests" ${GTEST_ARGS:-}

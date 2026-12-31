@@ -201,8 +201,8 @@ TEST_F(SamTest, TheFirstRunningListReplacesWhatWasWaiting)
 /* Apps found at start-up had no status, so the foreground one could be closed as a background app */
 TEST_F(SamTest, TheForegroundAppIsMarkedBeforeItEntersTheRuntime)
 {
-    m_sam->handleInitialRunning(json("{\"running\":[" + running("fg", "i1", "100") + ","
-                                     + running("bg", "i2", "101") + "]}"));
+    m_sam->handleInitialRunning(json("{\"running\":[" + running("fg", "i1", "4200300") + ","
+                                     + running("bg", "i2", "4200301") + "]}"));
     event("launching", "i3", "launch");
 
     m_sam->handleForegroundAppInfo(json("{\"appId\":\"fg\",\"returnValue\":true}"));
@@ -216,16 +216,81 @@ TEST_F(SamTest, TheForegroundAppIsMarkedBeforeItEntersTheRuntime)
             EXPECT_EQ("launch", app.getStatus());
     }
 
-    m_sam->handleRunning(json("{\"running\":[" + running("fg", "i1", "100") + ","
-                              + running("bg", "i2", "101") + "]}"));
+    m_sam->handleRunning(json("{\"running\":[" + running("fg", "i1", "4200300") + ","
+                              + running("bg", "i2", "4200301") + "]}"));
     EXPECT_EQ((vector<string>{"bg", "fg"}), appOrder(m_runtime));
     EXPECT_EQ("fg", m_runtime->findFirstForegroundAppId());
 
-    /* Low memory, not critical: the foreground app is not the one to go */
+    /* The foreground app is not the one to go, and it is not the next one either */
     FakeLuna::reset();
-    EXPECT_TRUE(m_runtime->reclaimMemory(false));
+    EXPECT_TRUE(m_runtime->reclaimMemory());
     ASSERT_EQ(1u, FakeLuna::killed.size());
     EXPECT_EQ("bg", FakeLuna::killed[0].first);
+    EXPECT_FALSE(m_runtime->reclaimMemory());
+    EXPECT_EQ(1u, FakeLuna::killed.size());
+}
+
+/* The renderer of a web app that is still starting is reported as 0 */
+TEST_F(SamTest, AnAppWaitsWhileItsRendererStarts)
+{
+    event("app", "i1", "launch");
+
+    m_sam->handleRunning(json("{\"running\":[" + running("app", "i1", "100", "0") + "]}"));
+    EXPECT_EQ(0, m_runtime->countApp());
+    EXPECT_EQ(1u, waiting());
+
+    m_sam->handleRunning(json("{\"running\":[" + running("app", "i1", "0") + "]}"));
+    EXPECT_EQ(0, m_runtime->countApp());
+
+    m_sam->handleRunning(json("{\"running\":[" + running("app", "i1", "100", "4200100") + "]}"));
+    EXPECT_EQ(1, m_runtime->countApp());
+    EXPECT_EQ(0u, waiting());
+
+    /* And when it gets another one later on */
+    m_sam->handleRunning(json("{\"running\":[" + running("app", "i1", "100", "4200101") + "]}"));
+    pbnjson::JValue apps = pbnjson::Array();
+    m_runtime->printApp(apps);
+    ASSERT_EQ(1, apps.arraySize());
+    EXPECT_EQ(4200101, apps[0]["pid"].asNumber<int>());
+}
+
+/*
+ * The launcher and the system UI never come to the foreground, and the apps
+ * LunaAppManager keeps running are started again when they end: none of them
+ * is listed, so none of them is closed.
+ */
+TEST_F(SamTest, TheSystemUiAndKeepAliveAppsAreNotListed)
+{
+    TestSupport::KeepAliveFile conf("[KeepAlive]\nApplications=org.webosports.app.phone;keep.me\n");
+
+    event("launcher", "i1", "launch");
+    event("org.webosports.app.phone", "i2", "background");
+    event("keep.me", "i3", "background");
+    event("card", "i4", "background");
+
+    const string systemUi = "{\"id\":\"launcher\",\"instanceId\":\"i1\",\"processid\":\"4200200\","
+                            "\"webprocessid\":\"\",\"appType\":\"qml\",\"defaultWindowType\":\"system_ui\"}";
+    const string card = "{\"id\":\"card\",\"instanceId\":\"i4\",\"processid\":\"4200203\","
+                        "\"webprocessid\":\"\",\"appType\":\"web\",\"defaultWindowType\":\"card\"}";
+
+    m_sam->handleRunning(json("{\"running\":[" + systemUi + ","
+                              + running("org.webosports.app.phone", "i2", "4200201") + ","
+                              + running("keep.me", "i3", "4200202") + "," + card + "]}"));
+
+    EXPECT_EQ((vector<string>{"card"}), appOrder(m_runtime));
+
+    FakeLuna::reset();
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_FALSE(m_runtime->reclaimMemory());
+    ASSERT_EQ(1u, FakeLuna::killed.size());
+    EXPECT_EQ("card", FakeLuna::killed[0].first);
+
+    /* They wait until they stop, and are forgotten then */
+    EXPECT_EQ(3u, waiting());
+    event("launcher", "i1", "stop");
+    event("org.webosports.app.phone", "i2", "stop");
+    event("keep.me", "i3", "stop");
+    EXPECT_EQ(0u, waiting());
 }
 
 TEST_F(SamTest, HostilePayloadsAreSurvived)
@@ -258,7 +323,7 @@ TEST_F(SamTest, ConnectingAsksSamForItsStateAndSubscribes)
 
     FakeLuna::onSyncCall = [](const FakeLuna::SyncCall& call, pbnjson::JValue& reply) {
         if (call.uri == "luna://com.webos.service.applicationmanager/running")
-            reply = json("{\"returnValue\":true,\"running\":[" + running("fg", "i1", "100") + "]}");
+            reply = json("{\"returnValue\":true,\"running\":[" + running("fg", "i1", "4200300") + "]}");
         else if (call.uri == "luna://com.webos.service.applicationmanager/getForegroundAppInfo")
             reply = json("{\"returnValue\":true,\"appId\":\"fg\"}");
         else

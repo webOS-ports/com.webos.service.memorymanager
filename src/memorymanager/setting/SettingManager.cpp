@@ -15,8 +15,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "SettingManager.h"
-
-#include <set>
 #include "util/Logger.h"
 #include "util/Proc.h"
 
@@ -36,27 +34,35 @@ int SettingManager::m_memoryLevelLowExit;
 int SettingManager::m_memoryLevelCriticalEnter;
 int SettingManager::m_memoryLevelCriticalExit;
 
+set<string> SettingManager::m_keepAliveApps;
+bool SettingManager::m_keepAliveLoaded = false;
+
+void SettingManager::loadKeepAliveApps(const vector<string>& paths)
+{
+    // A later file is read last, and a list in it replaces the one before.
+    m_keepAliveApps.clear();
+    for (const string& path : paths) {
+        GKeyFile* file = g_key_file_new();
+        if (g_key_file_load_from_file(file, path.c_str(), G_KEY_FILE_NONE, NULL)) {
+            gchar** list = g_key_file_get_string_list(file, "KeepAlive", "Applications", NULL, NULL);
+            if (list) {
+                m_keepAliveApps.clear();
+                for (gchar** app = list; *app; ++app)
+                    m_keepAliveApps.insert(*app);
+                g_strfreev(list);
+            }
+        }
+        g_key_file_free(file);
+    }
+    m_keepAliveLoaded = true;
+}
+
 bool SettingManager::isKeepAliveApp(const string& appId)
 {
     // luna-platform.conf is read last, and a list in it replaces luna.conf's.
-    static const set<string> apps = [] {
-        set<string> found;
-        for (const char* path : { "/etc/palm/luna.conf", "/etc/palm/luna-platform.conf" }) {
-            GKeyFile* file = g_key_file_new();
-            if (g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, NULL)) {
-                gchar** list = g_key_file_get_string_list(file, "KeepAlive", "Applications", NULL, NULL);
-                if (list) {
-                    found.clear();
-                    for (gchar** app = list; *app; ++app)
-                        found.insert(*app);
-                    g_strfreev(list);
-                }
-            }
-            g_key_file_free(file);
-        }
-        return found;
-    }();
-    return apps.count(appId) != 0;
+    if (!m_keepAliveLoaded)
+        loadKeepAliveApps({ "/etc/palm/luna.conf", "/etc/palm/luna-platform.conf" });
+    return m_keepAliveApps.count(appId) != 0;
 }
 
 void SettingManager::initEnv()

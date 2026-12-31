@@ -16,9 +16,10 @@
 
 #include "audio/AudioStreams.h"
 
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
+#include <fstream>
+
+#include "util/Logger.h"
+#include "util/Number.h"
 
 // PulseAudio starts after the memory manager, and it is restarted now and then.
 // Try again soon for half a minute, then only every ten seconds.
@@ -45,8 +46,51 @@ AudioStreams::AudioStreams()
 
 void AudioStreams::start(GMainLoop* loop)
 {
+    if (m_mainloop)
+        return;
+
     m_mainloop = pa_glib_mainloop_new(g_main_loop_get_context(loop));
+    if (!m_mainloop) {
+        Logger::error("No PulseAudio main loop: apps that play are not told apart", "AudioStreams");
+        return;
+    }
+    m_quickRetries = QUICK_RETRIES;
     onConnect(this);
+}
+
+void AudioStreams::dropContext()
+{
+    if (!m_context)
+        return;
+
+    pa_context_set_state_callback(m_context, nullptr, nullptr);
+    pa_context_set_subscribe_callback(m_context, nullptr, nullptr);
+    pa_context_disconnect(m_context);
+    pa_context_unref(m_context);
+    m_context = nullptr;
+}
+
+void AudioStreams::stop()
+{
+    if (m_reconnectTimer != 0) {
+        g_source_remove(m_reconnectTimer);
+        m_reconnectTimer = 0;
+    }
+    dropContext();
+    if (m_mainloop) {
+        pa_glib_mainloop_free(m_mainloop);
+        m_mainloop = nullptr;
+    }
+    m_ready = false;
+    m_refreshing = false;
+    m_refreshAgain = false;
+    m_found.clear();
+    m_active.clear();
+}
+
+void AudioStreams::setActive(const map<int, string>& active)
+{
+    m_active = active;
 }
 
 void AudioStreams::reconnectLater()
@@ -77,12 +121,12 @@ gboolean AudioStreams::onConnect(gpointer data)
 
     self->m_reconnectTimer = 0;
 
-    if (self->m_context) {
-        pa_context_set_state_callback(self->m_context, nullptr, nullptr);
-        pa_context_disconnect(self->m_context);
-        pa_context_unref(self->m_context);
-    }
+    self->dropContext();
     self->m_context = pa_context_new(pa_glib_mainloop_get_api(self->m_mainloop), "memorymanager");
+    if (!self->m_context) {
+        self->reconnectLater();
+        return G_SOURCE_REMOVE;
+    }
     pa_context_set_state_callback(self->m_context, onState, self);
     if (pa_context_connect(self->m_context, nullptr, PA_CONTEXT_NOAUTOSPAWN, nullptr) < 0)
         self->reconnectLater();
@@ -178,9 +222,11 @@ void AudioStreams::add(const pa_proplist* properties)
 {
     const char* pid = pa_proplist_gets(properties, PA_PROP_APPLICATION_PROCESS_ID);
     const char* binary = pa_proplist_gets(properties, PA_PROP_APPLICATION_PROCESS_BINARY);
+    int number = 0;
 
-    if (pid && atoi(pid) > 0)
-        m_found[atoi(pid)] = binary ? binary : "";
+    // The client says this about itself: it need not be a number.
+    if (pid && Number::parse(pid, number) && number > 0)
+        m_found[number] = binary ? binary : "";
 }
 
 bool AudioStreams::isSameOrChild(int pid, const int ancestor)
@@ -190,17 +236,18 @@ bool AudioStreams::isSameOrChild(int pid, const int ancestor)
         if (pid == ancestor)
             return true;
 
-        const string path = "/proc/" + to_string(pid) + "/status";
-        FILE* file = fopen(path.c_str(), "r");
-        if (!file)
-            return false;
-        char line[128];
+        ifstream file("/proc/" + to_string(pid) + "/status");
+        string line;
         int parent = 0;
-        while (fgets(line, sizeof(line), file)) {
-            if (sscanf(line, "PPid: %d", &parent) == 1)
-                break;
+
+        while (getline(file, line)) {
+            if (line.compare(0, 5, "PPid:") != 0)
+                continue;
+            const size_t at = line.find_first_not_of(" \t", 5);
+            if (at == string::npos || !Number::parse(line.substr(at), parent))
+                parent = 0;
+            break;
         }
-        fclose(file);
         pid = parent;
     }
     return false;

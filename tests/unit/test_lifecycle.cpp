@@ -20,10 +20,12 @@
 #include <string>
 
 #include <glib.h>
+#include <unistd.h>
 
 #include "FakeLuna.h"
 #include "MemoryManager.h"
 #include "TestSupport.h"
+#include "audio/AudioStreams.h"
 #include "base/Runtime.h"
 #include "sam/SAM.h"
 #include "setting/SettingManager.h"
@@ -84,13 +86,18 @@ TEST(Lifecycle, EndsWhileAnAppIsBeingClosed)
         return false;
     };
 
-    EXPECT_FALSE(TestSupport::hostRuntime()->reclaimMemory(true));
+    EXPECT_TRUE(TestSupport::hostRuntime()->reclaimMemory());
+
+    /* What played does not outlive the service either */
+    AudioStreams::getInstance()->setActive({ { getpid(), "memorymanager-tests" } });
+    EXPECT_TRUE(AudioStreams::getInstance()->isActive(getpid(), "native"));
     EXPECT_TRUE(*asked);
     EXPECT_EQ(1, TestSupport::hostRuntime()->countApp());
 
     MemoryManager::destroyInstance();
     LunaConnector::destroyInstance();
     FakeLuna::reset();
+    EXPECT_FALSE(AudioStreams::getInstance()->isActive(getpid(), "native"));
 
     MemoryManager* mm = TestSupport::service();
     EXPECT_EQ(0, TestSupport::hostRuntime()->countApp());

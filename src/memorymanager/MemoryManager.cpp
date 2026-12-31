@@ -68,7 +68,7 @@ bool MemoryLevelLow::keepLevel(long memAvail)
         return false;
 }
 
-void MemoryLevelLow::action(string& errorText)
+void MemoryLevelLow::action(string& /*errorText*/)
 {
     // The level change itself is announced, and WebAppMgr drops its caches on it.
     // Cards are the user's open work: they are only closed when memory is critical.
@@ -382,6 +382,9 @@ MemoryManager::~MemoryManager()
     delete m_memoryMonitor;
     delete m_lunaServiceProvider;
     delete m_memoryLevel;
+
+    /* Its sources are on the main loop's context */
+    AudioStreams::getInstance()->stop();
 
     g_clear_object(&m_proxy);
     g_main_loop_unref(m_mainLoop);

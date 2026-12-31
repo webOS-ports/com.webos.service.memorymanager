@@ -36,6 +36,7 @@ pkg_check_modules(LUNASERVICE2CPP REQUIRED luna-service2++)
 pkg_check_modules(PBNJSON_C REQUIRED pbnjson_c)
 pkg_check_modules(PBNJSON_CPP REQUIRED pbnjson_cpp)
 pkg_check_modules(PMLOG REQUIRED PmLogLib)
+pkg_check_modules(PULSE REQUIRED libpulse libpulse-mainloop-glib libpulse-simple)
 pkg_check_modules(GTEST REQUIRED gtest)
 find_package(Boost REQUIRED COMPONENTS regex system filesystem)
 
@@ -80,6 +81,7 @@ target_include_directories(memorymanager-tests PRIVATE
     ${PBNJSON_C_INCLUDE_DIRS}
     ${PBNJSON_CPP_INCLUDE_DIRS}
     ${PMLOG_INCLUDE_DIRS}
+    ${PULSE_INCLUDE_DIRS}
     ${GTEST_INCLUDE_DIRS}
     ${Boost_INCLUDE_DIRS}
 )
@@ -105,6 +107,7 @@ target_link_libraries(memorymanager-tests
     ${LUNASERVICE2_LDFLAGS}
     ${LUNASERVICE2CPP_LDFLAGS}
     ${PMLOG_LDFLAGS}
+    ${PULSE_LDFLAGS}
     ${Boost_LIBRARIES}
     ${PBNJSON_C_LDFLAGS}
     ${PBNJSON_CPP_LDFLAGS}

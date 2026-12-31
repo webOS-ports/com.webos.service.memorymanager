@@ -20,7 +20,12 @@
 #include <fstream>
 
 #include <gtest/gtest.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+#include <glib.h>
 
 #include "FakeLuna.h"
 #include "MemoryManager.h"
@@ -66,6 +71,25 @@ void MemInfo::write(const std::string& content)
     Proc::setMemInfoPath(m_path);
 }
 
+KeepAliveFile::KeepAliveFile(const std::string& content)
+{
+    static int serial = 0;
+
+    m_path = ::testing::TempDir() + "memorymanager-luna-conf-" + std::to_string(getpid())
+             + "-" + std::to_string(serial++);
+    std::ofstream out(m_path, std::ios::trunc);
+    out << content;
+    out.close();
+    SettingManager::loadKeepAliveApps({ m_path });
+}
+
+KeepAliveFile::~KeepAliveFile()
+{
+    /* Nothing is kept alive in the tests but what one of them says */
+    SettingManager::loadKeepAliveApps({});
+    (void)std::remove(m_path.c_str());
+}
+
 MemoryManager* service()
 {
     MemoryManager* mm = MemoryManager::getInstance();
@@ -93,9 +117,68 @@ SAM* hostSam()
     return hostSession()->m_sam;
 }
 
-void startApp(const std::string& appId, const std::string& instanceId, const std::string& status)
+int freePid()
 {
-    static int pid = 40000;
+    /* PID_MAX_LIMIT is 4194304 */
+    static int pid = 4194304;
+
+    return ++pid;
+}
+
+ChildProcess::ChildProcess()
+    : m_pid(-1)
+{
+    char name[] = "sleep";
+    char time[] = "600";
+    char* const args[] = { name, time, nullptr };
+    char* const env[] = { nullptr };
+    pid_t pid = -1;
+
+    if (posix_spawn(&pid, "/bin/sleep", nullptr, nullptr, args, env) == 0)
+        m_pid = pid;
+}
+
+ChildProcess::~ChildProcess()
+{
+    if (m_pid <= 0)
+        return;
+
+    kill(m_pid, SIGKILL);
+    waitpid(m_pid, nullptr, 0);
+}
+
+void ChildProcess::end()
+{
+    siginfo_t info;
+
+    if (m_pid <= 0)
+        return;
+
+    kill(m_pid, SIGKILL);
+    /* Until it has ended, without collecting it */
+    waitid(P_PID, static_cast<id_t>(m_pid), &info, WEXITED | WNOWAIT);
+}
+
+CloseTiming::CloseTiming(long closeWaitMs, long closeRetryMs, long settleMs)
+{
+    Runtime::setCloseTiming(closeWaitMs * 1000, closeRetryMs * 1000, settleMs * 1000);
+}
+
+CloseTiming::~CloseTiming()
+{
+    setDefault();
+}
+
+void CloseTiming::setDefault()
+{
+    Runtime::setCloseTiming(2 * G_USEC_PER_SEC, 15 * G_USEC_PER_SEC, 0);
+}
+
+void startApp(const std::string& appId, const std::string& instanceId, const std::string& status,
+              int pid)
+{
+    if (pid <= 0)
+        pid = freePid();
 
     pbnjson::JValue event = pbnjson::Object();
     event.put("appId", appId);
@@ -106,7 +189,7 @@ void startApp(const std::string& appId, const std::string& instanceId, const std
     pbnjson::JValue item = pbnjson::Object();
     item.put("id", appId);
     item.put("instanceId", instanceId);
-    item.put("processid", std::to_string(pid++));
+    item.put("processid", std::to_string(pid));
     item.put("webprocessid", "");
     item.put("appType", "web");
 

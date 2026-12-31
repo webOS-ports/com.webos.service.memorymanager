@@ -35,11 +35,18 @@ const string Runtime::SAM_SERVICE_ID = "sam.service";
 
 // How long an app gets to close before the next one is asked, and before it is
 // asked again itself. SAM ends an app that does not close by itself.
-static const gint64 CLOSE_WAIT_US = 2 * G_USEC_PER_SEC;
-static const gint64 CLOSE_RETRY_US = 15 * G_USEC_PER_SEC;
+gint64 Runtime::s_closeWaitUs = 2 * G_USEC_PER_SEC;
+gint64 Runtime::s_closeRetryUs = 15 * G_USEC_PER_SEC;
 // Its buffers in the compositor are freed a little after the process: how long
 // to wait once the process is gone.
-static const gint64 SETTLE_US = G_USEC_PER_SEC / 2;
+gint64 Runtime::s_settleUs = G_USEC_PER_SEC / 2;
+
+void Runtime::setCloseTiming(const gint64 closeWaitUs, const gint64 closeRetryUs, const gint64 settleUs)
+{
+    s_closeWaitUs = closeWaitUs;
+    s_closeRetryUs = closeRetryUs;
+    s_settleUs = settleUs;
+}
 
 long BaseProcess::getPssValue(const int pid)
 {
@@ -118,7 +125,7 @@ void Application::setCloseRequested()
 bool Application::isCloseRequested() const
 {
     return m_closeRequested != 0 &&
-           g_get_monotonic_time() - m_closeRequested < CLOSE_RETRY_US;
+           g_get_monotonic_time() - m_closeRequested < Runtime::getCloseRetryUs();
 }
 
 void Application::setType(const string& type)
@@ -295,9 +302,9 @@ bool Runtime::isClosing()
     if (m_closingPid > 0 && hasEnded(m_closingPid)) {
         if (m_goneSince == 0)
             m_goneSince = now;
-        if (now - m_goneSince < SETTLE_US)
+        if (now - m_goneSince < s_settleUs)
             return true;
-    } else if (now - m_lastClose < CLOSE_WAIT_US) {
+    } else if (now - m_lastClose < s_closeWaitUs) {
         return true;
     }
 

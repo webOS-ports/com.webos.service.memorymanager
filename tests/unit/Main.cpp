@@ -18,6 +18,8 @@
 
 #include <cstdlib>
 
+#include "TestSupport.h"
+#include "setting/SettingManager.h"
 #include "util/Logger.h"
 
 int main(int argc, char **argv)
@@ -34,6 +36,19 @@ int main(int argc, char **argv)
     const char *bus = getenv("MEMORYMANAGER_TESTS_BUS");
     setenv("DBUS_SYSTEM_BUS_ADDRESS",
            (bus && *bus) ? bus : "unix:path=/nonexistent/memorymanager-tests", 1);
+
+    /*
+     * The same for PulseAudio, which the service asks what plays: no server,
+     * unless MEMORYMANAGER_TESTS_PULSE names one for test_audio.cpp.
+     */
+    const char *pulse = getenv("MEMORYMANAGER_TESTS_PULSE");
+    setenv("PULSE_SERVER",
+           (pulse && *pulse) ? pulse : "unix:/nonexistent/memorymanager-tests-pulse", 1);
+
+    TestSupport::CloseTiming::setDefault();
+
+    /* Not this machine's luna.conf, if it has one */
+    SettingManager::loadKeepAliveApps({});
 
     /* The service logs each event; the tests would drown their own output in it */
     Logger::getInstance().setLevel(LogLevel_ERROR);

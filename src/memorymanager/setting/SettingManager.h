@@ -18,6 +18,9 @@
 #define SETTING_SETTINGMANAGER_H_
 
 #include <iostream>
+#include <set>
+#include <string>
+#include <vector>
 #include <pbnjson.hpp>
 
 using namespace std;
@@ -33,6 +36,8 @@ public:
 
     // Whether LunaAppManager keeps this app running ([KeepAlive] in luna.conf).
     static bool isKeepAliveApp(const string& appId);
+    /* Read that list from these files; isKeepAliveApp() reads luna.conf's by itself. */
+    static void loadKeepAliveApps(const vector<string>& paths);
 
     static int getMemoryLevelLowEnter();
     static int getMemoryLevelLowExit();
@@ -53,6 +58,9 @@ private:
     static int m_memoryLevelLowExit;
     static int m_memoryLevelCriticalEnter;
     static int m_memoryLevelCriticalExit;
+
+    static set<string> m_keepAliveApps;
+    static bool m_keepAliveLoaded;
 };
 
 #endif /* SETTING_SETTINGMANAGER_H_ */

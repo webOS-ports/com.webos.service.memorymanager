@@ -33,7 +33,13 @@ class AudioStreams {
 public:
     static AudioStreams* getInstance();
 
+    // Both may be called again: the service is started and ended more than once
+    // in one process by its tests.
     void start(GMainLoop* loop);
+    void stop();
+
+    // What plays or records, as if PulseAudio had said so. For tests.
+    void setActive(const map<int, string>& active);
 
     // Web apps play through WebAppMgr, so which of them it is cannot be told:
     // while it plays, this is true for all of them.
@@ -54,6 +60,7 @@ private:
     void refresh();
     void reconnectLater();
     void add(const pa_proplist* properties);
+    void dropContext();
     static bool isSameOrChild(int pid, const int ancestor);
 
     pa_glib_mainloop* m_mainloop;

@@ -126,6 +126,10 @@ public:
     // Returns false if there is nothing left that may be closed.
     bool reclaimMemory();
 
+    /* The three waits of closing, in microseconds: see Runtime.cpp. Tests shorten them. */
+    static void setCloseTiming(const gint64 closeWaitUs, const gint64 closeRetryUs, const gint64 settleUs);
+    static gint64 getCloseRetryUs() { return s_closeRetryUs; }
+
     /* Reserved Pid List Management */
     void clearReservedPid();
     void addReservedPid(const int pid);
@@ -166,6 +170,10 @@ private:
     gint64 m_lastClose;         // when an app was last asked to close, 0 if done with
     int m_closingPid;           // its process
     gint64 m_goneSince;         // when that was first found gone, 0 if not yet
+
+    static gint64 s_closeWaitUs;
+    static gint64 s_closeRetryUs;
+    static gint64 s_settleUs;
 };
 
 #endif /* BASE_RUNTIME_H_ */
