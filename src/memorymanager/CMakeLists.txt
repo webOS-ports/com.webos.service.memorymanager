@@ -40,6 +40,10 @@ pkg_check_modules(PMLOG REQUIRED PmLogLib)
 include_directories(${PMLOG_INCLUDE_DIRS})
 webos_add_compiler_flags(ALL ${PMLOG_CFLAGS_OTHER})
 
+pkg_check_modules(PULSE REQUIRED libpulse libpulse-mainloop-glib)
+include_directories(${PULSE_INCLUDE_DIRS})
+webos_add_compiler_flags(ALL ${PULSE_CFLAGS_OTHER})
+
 find_package(Boost REQUIRED COMPONENTS regex system filesystem)
 include_directories(${Boost_INCLUDE_DIRS})
 webos_add_compiler_flags(ALL ${Boost_CFLAGS_OTHER})
@@ -82,6 +86,7 @@ set(LIBS
     ${LUNASERVICE2_LDFLAGS}
     ${LUNASERVICE2CPP_LDFLAGS}
     ${PMLOG_LDFLAGS}
+    ${PULSE_LDFLAGS}
     ${Boost_LIBRARIES}
     ${PBNJSON_C_LDFLAGS}
     ${PBNJSON_CPP_LDFLAGS}

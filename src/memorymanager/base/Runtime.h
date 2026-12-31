@@ -20,6 +20,8 @@
 #include <iostream>
 #include <list>
 
+#include <glib.h>
+
 #include <session/Session.h>
 
 #include "interface/IClassName.h"
@@ -49,10 +51,19 @@ public:
     void setStatus(const string& status);
     void setType(const string& type);
     void setPid(const int pid);
+    int getPid() const { return m_pid; }
 
     const string& getInstanceId() const { return m_instanceId; }
     const string& getAppId() const { return m_appId; }
     const string& getStatus() const { return m_status; }
+
+    // Only what the user does not see and that is not about to be shown.
+    bool isInBackground() const;
+    // Plays or records, also in the background.
+    bool isAudioActive() const;
+
+    void setCloseRequested();
+    bool isCloseRequested() const;  // and it still has time to do so
 
     bool operator==(const Application& compare);
 
@@ -69,6 +80,7 @@ private:
     string m_status;            // status or event of application (FG, BG, ...)
     int m_pid;                  // Linux PID
     unsigned long m_pssKb;      // PSS in KB size
+    gint64 m_closeRequested;    // when it was asked to close, 0 if not
 };
 
 class Service : public BaseProcess,
@@ -110,7 +122,9 @@ public:
     virtual ~Runtime();
 
     void updateMemStat();
-    bool reclaimMemory(bool critical);
+    // Closes the app that is in the background for longest, one at a time.
+    // Returns false if there is nothing left that may be closed.
+    bool reclaimMemory();
 
     /* Reserved Pid List Management */
     void clearReservedPid();
@@ -127,6 +141,7 @@ public:
     /* Application List Management */
     bool updateApp(const string& appId, const string& instanceId,
                    const string& event);
+    void updateAppPid(const string& appId, const string& instanceId, const int pid);
     void addApp(Application& app);
     int countApp();
     list<Application>::reverse_iterator findFirstForeground();
@@ -144,6 +159,13 @@ private:
     list<int> m_reservedPids;
     list<Service*> m_services;
     list<Application> m_applications;
+    // Whether the app that was asked to close still has to go, or its memory
+    // to come back.
+    bool isClosing();
+
+    gint64 m_lastClose;         // when an app was last asked to close, 0 if done with
+    int m_closingPid;           // its process
+    gint64 m_goneSince;         // when that was first found gone, 0 if not yet
 };
 
 #endif /* BASE_RUNTIME_H_ */

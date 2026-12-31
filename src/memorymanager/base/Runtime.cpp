@@ -18,7 +18,10 @@
 #include <chrono>
 #include <thread>
 
+#include <fstream>
+
 #include "MemoryManager.h"
+#include "audio/AudioStreams.h"
 #include "base/Runtime.h"
 #include "sam/SAM.h"
 
@@ -29,6 +32,14 @@
 
 const string Runtime::WAM_SERVICE_ID = "webapp-mgr.service";
 const string Runtime::SAM_SERVICE_ID = "sam.service";
+
+// How long an app gets to close before the next one is asked, and before it is
+// asked again itself. SAM ends an app that does not close by itself.
+static const gint64 CLOSE_WAIT_US = 2 * G_USEC_PER_SEC;
+static const gint64 CLOSE_RETRY_US = 15 * G_USEC_PER_SEC;
+// Its buffers in the compositor are freed a little after the process: how long
+// to wait once the process is gone.
+static const gint64 SETTLE_US = G_USEC_PER_SEC / 2;
 
 long BaseProcess::getPssValue(const int pid)
 {
@@ -85,6 +96,29 @@ void Application::setPid(const int pid)
 void Application::setStatus(const string& status)
 {
     m_status = status;
+    if (status == "foreground" || status == "launch")
+        m_closeRequested = 0;
+}
+
+bool Application::isInBackground() const
+{
+    return m_status == "background" || m_status == "pause" || m_status == "preload";
+}
+
+bool Application::isAudioActive() const
+{
+    return AudioStreams::getInstance()->isActive(m_pid, m_type);
+}
+
+void Application::setCloseRequested()
+{
+    m_closeRequested = g_get_monotonic_time();
+}
+
+bool Application::isCloseRequested() const
+{
+    return m_closeRequested != 0 &&
+           g_get_monotonic_time() - m_closeRequested < CLOSE_RETRY_US;
 }
 
 void Application::setType(const string& type)
@@ -111,6 +145,7 @@ Application::Application(const string& instanceId, const string& appId,
 {
     setClassName("Application");
     m_pssKb = 0;
+    m_closeRequested = 0;
 }
 
 template<typename T, typename U>
@@ -203,27 +238,71 @@ void Runtime::updateMemStat()
         it->updateMemStat();
 }
 
-bool Runtime::reclaimMemory(bool critical)
+bool Runtime::reclaimMemory()
 {
-    if (m_applications.empty())
-        return false;
+    // Memory comes back when the app is gone, not when it is asked to close.
+    // Without waiting for that, several apps would be closed where one is enough.
+    if (isClosing())
+        return true;
 
-    /*
-     * Copies, not references into the list: close() waits for SAM on the main
-     * loop, and an event handled while it waits may remove this very app.
-     */
-    const string appId = m_applications.front().getAppId();
-    const string instanceId = m_applications.front().getInstanceId();
+    for (auto& app : m_applications) {
+        if (!app.isInBackground() || app.isCloseRequested() || app.isAudioActive())
+            continue;
 
-    if (m_applications.front().getStatus() == "foreground" && !critical)
-        return false;
+        // The list may change while SAM is called.
+        const string appId = app.getAppId();
+        const string instanceId = app.getInstanceId();
+        app.setCloseRequested();
+        m_lastClose = g_get_monotonic_time();
+        m_closingPid = app.getPid();
+        m_goneSince = 0;
 
-    if (m_session.m_sam->close(appId, instanceId)) {
-        MemoryManager* mm = MemoryManager::getInstance();
-        mm->handleRuntimeChange(appId, instanceId, RuntimeChange::APP_CLOSE);
+        if (m_session.m_sam->close(appId, instanceId)) {
+            Logger::normal("Close " + appId + " to free memory", getClassName());
+            MemoryManager::getInstance()->handleRuntimeChange(appId, instanceId,
+                                                              RuntimeChange::APP_CLOSE);
+        }
         return true;
     }
 
+    return false;
+}
+
+// A web app's renderer stays a zombie until WebAppMgr collects it, seconds later
+// at times. Its memory is free by then, but kill(pid, 0) still finds it.
+static bool hasEnded(const int pid)
+{
+    ifstream file("/proc/" + to_string(pid) + "/stat");
+    string line;
+    if (!getline(file, line))
+        return true;
+
+    // The name, in brackets, may hold anything: the state follows the last one.
+    const size_t end = line.rfind(')');
+    if (end == string::npos || end + 2 >= line.size())
+        return false;
+    const char state = line[end + 2];
+    return state == 'Z' || state == 'X';
+}
+
+bool Runtime::isClosing()
+{
+    if (m_lastClose == 0)
+        return false;
+
+    const gint64 now = g_get_monotonic_time();
+
+    if (m_closingPid > 0 && hasEnded(m_closingPid)) {
+        if (m_goneSince == 0)
+            m_goneSince = now;
+        if (now - m_goneSince < SETTLE_US)
+            return true;
+    } else if (now - m_lastClose < CLOSE_WAIT_US) {
+        return true;
+    }
+
+    // Gone and settled, or it takes too long: the next one may be asked.
+    m_lastClose = 0;
     return false;
 }
 
@@ -305,6 +384,15 @@ void Runtime::printService()
 {
     for (auto it = m_services.cbegin(); it != m_services.cend(); ++it)
         (*it)->print();
+}
+
+void Runtime::updateAppPid(const string& appId, const string& instanceId, const int pid)
+{
+    // A web app gets another renderer when its own one ended.
+    for (auto& app : m_applications) {
+        if (app.getAppId() == appId && app.getInstanceId() == instanceId)
+            app.setPid(pid);
+    }
 }
 
 void Runtime::addApp(Application& app)
@@ -427,7 +515,8 @@ void Runtime::setAppDefaultStatus(const string& foregroundAppId)
     }
 }
 
-Runtime::Runtime(Session &session):m_session(session)
+Runtime::Runtime(Session &session)
+    : m_session(session), m_lastClose(0), m_closingPid(0), m_goneSince(0)
 {
     setClassName("Runtime");
 }

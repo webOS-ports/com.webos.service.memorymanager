@@ -119,7 +119,6 @@ private:
     static const int m_defaultRequiredMemory = 120;
     static const int m_retryCount = 20;
 
-    int countAllApps();
 
     static bool onMemoryPressured(MMBusComWebosMemoryManager1 *object, guint var);
 

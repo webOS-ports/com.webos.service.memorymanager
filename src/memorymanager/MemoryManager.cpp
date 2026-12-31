@@ -21,6 +21,7 @@
 #include <thread>
 
 #include "MMBus.h"
+#include "audio/AudioStreams.h"
 #include "setting/SettingManager.h"
 #include "util/Logger.h"
 #include "util/Proc.h"
@@ -95,17 +96,15 @@ void MemoryLevelCritical::action(string& errorText)
 {
     MemoryManager* mm = MemoryManager::getInstance();
     auto sessions = mm->getSessionMonitor().getSessions();
-    int allAppCount = 0;
+    bool reclaiming = false;
 
     for (auto it = sessions.cbegin(); it != sessions.cend(); ++it) {
-        it->second->m_runtime->reclaimMemory(true);
-        allAppCount += it->second->m_runtime->countApp();
+        if (it->second->m_runtime->reclaimMemory())
+            reclaiming = true;
     }
 
-    if (allAppCount == 0) {
-        errorText = "Failed to reclaim required memory. All apps were closed";
-    }
-
+    if (!reclaiming)
+        errorText = "Failed to reclaim required memory. No app is left that may be closed";
 }
 
 #ifdef SUPPORT_LEGACY_API
@@ -133,6 +132,8 @@ void MemoryManager::initialize()
 
     m_sessionMonitor = new SessionMonitor();
     Logger::normal("SessionMonitor Initialized", getClassName());
+
+    AudioStreams::getInstance()->start(m_mainLoop);
 }
 
 void MemoryManager::handleMemoryMonitorEvent(MonitorEvent& event)
@@ -247,15 +248,14 @@ bool MemoryManager::onMemoryPressured(MMBusComWebosMemoryManager1* /*object*/, g
     if (var == type_psi) { // we will handle PSI only
         MemoryManager* self = MemoryManager::getInstance();
         auto sessions = self->getSessionMonitor().getSessions();
-        int allAppCount = 0;
+        bool reclaiming = false;
 
         auto it = sessions.cbegin();
         if (it != sessions.cend()) {
-            it->second->m_runtime->reclaimMemory(true);
-            allAppCount += it->second->m_runtime->countApp();
-            Logger::normal("reclaimMemory called by PSI : allApp" + std::to_string(allAppCount));
+            reclaiming = it->second->m_runtime->reclaimMemory();
+            Logger::normal("reclaimMemory called by PSI");
         }
-        if (allAppCount == 0) {
+        if (!reclaiming) {
             Logger::normal("Failed to reclaim required memory. No more app to be closed");
         }
     } else if (var == type_swap) {// we will ignore TYPE_SWAP now
@@ -291,16 +291,14 @@ bool MemoryManager::onRequireMemory(const int requiredMemory, string& errorText)
 
     level = new MemoryLevelCritical;
     for (i = 0; i < m_retryCount; ++i) {
-        /*
-         * An app leaves the lists when SAM reports it stopped, so with none
-         * listed there is nothing left that closing could free. One more look
-         * at the memory then, not the rest of the retries: they kept the main
-         * loop, and with it the launch that asked, waiting for four seconds.
-         */
-        const bool nothingToClose = (countAllApps() == 0);
-
+        errorText = "";
         level->action(errorText);
-        /* TODO : wait progess... */
+        /* Nothing left to close. The levels keep a reserve, so the app may still
+         * open as long as there is room for it: refusing it does not help. */
+        if (!errorText.empty()) {
+            ret = available >= requested;
+            break;
+        }
         this_thread::sleep_for(chrono::milliseconds(200));
 
         /* Get Meminfo */
@@ -311,28 +309,16 @@ bool MemoryManager::onRequireMemory(const int requiredMemory, string& errorText)
             ret = true;
             break;
         }
-
-        if (nothingToClose)
-            break;
     }
     delete level;
-
-    /* "All apps were closed" is the reason of a failure; it is not one if that was enough */
+    /* Out of time: the same goes for that. */
+    if (!ret && errorText.empty())
+        ret = available >= requested;
     if (ret)
-        errorText.clear();
-
+        errorText = "";
+    else if (errorText.empty())
+        errorText = "Failed to reclaim required memory in time";
     return ret;
-}
-
-int MemoryManager::countAllApps()
-{
-    auto sessions = m_sessionMonitor->getSessions();
-    int allAppCount = 0;
-
-    for (auto it = sessions.cbegin(); it != sessions.cend(); ++it)
-        allAppCount += it->second->m_runtime->countApp();
-
-    return allAppCount;
 }
 
 bool MemoryManager::registerSignal()
