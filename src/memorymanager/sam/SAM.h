@@ -37,7 +37,17 @@ public:
     virtual void onDisconnected() override final;
     virtual void onConnected() override final;
 
+    /* What the subscriptions and the calls in onConnected() do with a payload */
+    void handleAppLifeEvent(const JValue& payload);
+    void handleRunning(const JValue& payload);
+    void handleInitialRunning(const JValue& responsePayload);
+    void handleForegroundAppInfo(const JValue& responsePayload);
+
+    const list<Application>& getAppsWaitToRun() const { return m_appsWaitToRun; }
+
 private:
+    static bool getPid(const JValue& item, int& pid);
+
     static bool onGetAppLifeEvents(LSHandle *sh, LSMessage *msg, void *ctxt);
     static bool onRunning(LSHandle *sh, LSMessage *msg, void *ctxt);
 

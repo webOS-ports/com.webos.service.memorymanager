@@ -61,14 +61,12 @@ private:
 
     int m_allocMemBlockCnt;
     int m_occupiedMemBlockCnt;
-    int m_targetMemBlockCnt;
     int m_targetMemUsageBlock;
     float m_targetMemUsageRate;
     int m_totalMemBlock;
 
     int m_allocSwapBlockCnt;
     int m_occupiedSwapBlockCnt;
-    int m_targetSwapBlockCnt;
     int m_targetSwapUsageBlock;
     float m_targetSwapUsageRate;
     int m_totalSwapBlock;

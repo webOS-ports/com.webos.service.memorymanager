@@ -42,15 +42,8 @@ void AvailMemMonitor::update(void)
 
     Proc::getMemInfo(mInfo);
 
-    auto it = mInfo.find("MemTotal");
-    if (it != mInfo.end()) {
-        m_total = stoul(it->second) / 1024;
-    }
-
-    it = mInfo.find("MemAvailable");
-    if (it != mInfo.end()) {
-        m_available = stoul(it->second) / 1024;
-    }
+    m_total = Proc::getMiB(mInfo, "MemTotal");
+    m_available = Proc::getAvailableMiB(mInfo);
 
     this->m_memoryMonitor.raiseEvent((MonitorEvent&)*this);
 }
@@ -61,7 +54,9 @@ long AvailMemMonitor::getAvailable(void)
 }
 
 AvailMemMonitor::AvailMemMonitor(MemoryMonitor& monitor, GMainLoop* loop)
-    : m_memoryMonitor(monitor)
+    : m_total(0),
+      m_available(0),
+      m_memoryMonitor(monitor)
 {
     initSource(loop);
 }

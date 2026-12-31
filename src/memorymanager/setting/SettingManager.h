@@ -36,6 +36,9 @@ public:
     static int getMemoryLevelCriticalEnter();
     static int getMemoryLevelCriticalExit();
 
+    /* Scale the four levels for a device with totalMiB of memory. Called by loadSetting(). */
+    static void scaleLevels(long totalMiB);
+
 private:
     static void initEnv();
 

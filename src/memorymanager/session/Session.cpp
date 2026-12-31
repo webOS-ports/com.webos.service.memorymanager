@@ -20,9 +20,12 @@
 #include "base/Runtime.h"
 
 #include "util/Logger.h"
-#include "util/LinuxProcess.h"
 #include "util/JValueUtil.h"
 #include "util/Cgroup.h"
+
+#include <pwd.h>
+#include <sys/types.h>
+#include <vector>
 
 const string SessionMonitor::HOST_SESSION_ID = "host";
 const string SessionMonitor::HOST_USER_ID = "root";
@@ -32,11 +35,11 @@ const string SessionMonitor::m_externalServiceName = "com.webos.service.account"
 Session::Session(const string& sessionId,
                  const string& accountId,
                  const string& uid)
-    : m_sessionId(sessionId),
-      m_accountId(accountId),
-      m_uid(uid),
+    : m_runtime(nullptr),
       m_sam(nullptr),
-      m_runtime(nullptr)
+      m_sessionId(sessionId),
+      m_accountId(accountId),
+      m_uid(uid)
 {
     setClassName("Session");
 
@@ -77,61 +80,91 @@ void Session::print(JValue& json)
     json.put("path", m_path);
 }
 
-bool SessionMonitor::onGetSessions(LSHandle *sh, LSMessage *msg, void *ctxt)
+bool SessionMonitor::onGetSessions(LSHandle* /*sh*/, LSMessage *msg, void *ctxt)
 {
     SessionMonitor *p = static_cast<SessionMonitor*>(ctxt);
     Message response(msg);
-    JValue payload;
 
     if (response.isHubError())
         return true;
 
-    payload = JDomParser::fromString(response.getPayload());
+    JValue payload = LunaUtil::parsePayload(response);
     LunaLogger::logSubscription("getSessions", payload, "SessionMonitor");
 
-    JValue sessions = pbnjson::Array();
-    JValueUtil::getValue(payload, "sessions", sessions);
+    p->handleSessions(payload);
+    return true;
+}
+
+/*
+ * The uid of the Linux user a session runs as, "" if there is no such user.
+ * The session id arrives in a bus payload, so it is looked up, not handed to
+ * a shell as "id -u <sessionId>" was.
+ */
+string SessionMonitor::lookupUid(const string& sessionId)
+{
+    struct passwd pwd;
+    struct passwd *result = nullptr;
+    vector<char> buf(16384);
+
+    if (sessionId.empty())
+        return "";
+
+    if (getpwnam_r(sessionId.c_str(), &pwd, buf.data(), buf.size(), &result) != 0 || result == nullptr)
+        return "";
+
+    return to_string(result->pw_uid);
+}
+
+void SessionMonitor::handleSessions(const JValue& payload)
+{
+    JValue sessions;
+
+    if (!JValueUtil::getValue(payload, "sessions", sessions) || !sessions.isArray())
+        return;
 
     map<string, Session*> localMap;
 
     /* Move default session (host) to localMap */
-    localMap.insert(make_pair(HOST_SESSION_ID, p->m_sessions[HOST_SESSION_ID]));
-    p->m_sessions.erase(HOST_SESSION_ID);
+    auto host = m_sessions.find(HOST_SESSION_ID);
+    if (host != m_sessions.end()) {
+        localMap.insert(*host);
+        m_sessions.erase(host);
+    }
 
     /* Sync new sessions to previous sessions */
     for (JValue session : sessions.items()) {
-        string sessionId = "", accountId = "", uid = "";
+        string sessionId = "", accountId = "";
 
         if (!JValueUtil::getValue(session, "sessionId", sessionId))
             continue;
 
+        /* Listed twice, or the host session that is kept anyway */
+        if (localMap.find(sessionId) != localMap.end())
+            continue;
+
         JValueUtil::getValue(session, "accountInfo", "accountId", accountId);
-        uid = LinuxProcess::getStdoutFromCmd("id -u " + sessionId);
 
-        Logger::normal("onGetSessions " + sessionId, p->getClassName());
+        Logger::normal("onGetSessions " + sessionId, getClassName());
 
-        auto it = p->m_sessions.find(sessionId);
-        if (it == p->m_sessions.end()) {
+        auto it = m_sessions.find(sessionId);
+        if (it == m_sessions.end()) {
             /* Create new session */
-            Session *s = new Session(sessionId, accountId, uid);
+            Session *s = new Session(sessionId, accountId, lookupUid(sessionId));
             localMap.insert(make_pair(sessionId, s));
         } else {
             /* Move to localMap for later swap */
-            p->m_sessions.erase(it->first);
-            localMap.insert(make_pair(it->first, it->second));
+            localMap.insert(*it);
+            m_sessions.erase(it);
         }
     }
 
     /* Remove unused session */
-    auto it = p->m_sessions.begin();
-    while (it != p->m_sessions.end()) {
+    for (auto it = m_sessions.begin(); it != m_sessions.end(); ++it)
         delete it->second;
-        it = p->m_sessions.erase(it);
-    }
+    m_sessions.clear();
 
     /* Update session map */
-    p->m_sessions.swap(localMap);
-    return true;
+    m_sessions.swap(localMap);
 }
 
 void SessionMonitor::onConnected()
@@ -158,6 +191,7 @@ SessionMonitor::SessionMonitor()
 
 SessionMonitor::~SessionMonitor()
 {
-    m_sessions.erase(HOST_SESSION_ID);
-    delete m_sessions[HOST_SESSION_ID];
+    for (auto it = m_sessions.begin(); it != m_sessions.end(); ++it)
+        delete it->second;
+    m_sessions.clear();
 }

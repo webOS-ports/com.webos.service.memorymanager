@@ -30,10 +30,10 @@ class MemoryMonitor;
 
 class MonitorEvent {
 public:
-    explicit MonitorEvent() = default;
+    explicit MonitorEvent() : m_source(nullptr), m_sourceId(0) {}
     virtual ~MonitorEvent() {}
 
-    virtual void initSource(GMainLoop* loop) {};
+    virtual void initSource(GMainLoop* /*loop*/) {};
     virtual void deinitSource() {};
     virtual void update() {};
 
@@ -64,8 +64,8 @@ public:
 private:
     static const int m_updatePeriod = 1;
 
-    unsigned long m_total;
-    unsigned long m_available;
+    long m_total;
+    long m_available;
     MemoryMonitor& m_memoryMonitor;
 };
 

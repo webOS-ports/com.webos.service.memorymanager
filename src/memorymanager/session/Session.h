@@ -68,6 +68,11 @@ public:
     virtual void onDisconnected() override final;
     virtual void onConnected() override final;
 
+    /* What the getSessions subscription does with each reply */
+    void handleSessions(const JValue& payload);
+
+    static string lookupUid(const string& sessionId);
+
     static const string HOST_SESSION_ID;
     static const string HOST_USER_ID;
     static const string HOST_UID;

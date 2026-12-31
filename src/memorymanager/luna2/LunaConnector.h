@@ -23,12 +23,17 @@
 #include <luna-service2/lunaservice.hpp>
 #include <pbnjson.hpp>
 
+#include <string>
+#include <vector>
+
+using namespace std;
+
 using namespace LS;
 using namespace pbnjson;
 
 class LunaSubscriber {
 public:
-    explicit LunaSubscriber() = default;
+    explicit LunaSubscriber() : m_portIndex(0) {}
     virtual ~LunaSubscriber();
 
     LunaSubscriber(const string& serviceName, const string& sessionId);
@@ -40,10 +45,24 @@ public:
     virtual void onDisconnected() = 0;
     virtual void onConnected() = 0;
 
+    /* What the registerServerStatus subscription does with each status it is sent. */
+    void handleStatusChange(const JValue& payload);
+
 private:
     static bool onStatusChange(LSHandle* sh, LSMessage* msg, void* ctxt);
 
+    /* Drop the subscriptions startSubscribe() made, keeping the server status one. */
+    void resetSubscriptions();
+
+    static bool callMultiReply(const string& uri, JValue& payload, LSFilterFunc callback,
+                               void *ctxt, const string& sessionId, Call& port);
+
+public:
     static const int PORTMAX = 10;
+    /* Slots in use, the server status watch included */
+    int getSubscriptionCount() const { return m_portIndex; }
+
+private:
     Call m_subscribePorts[PORTMAX];
     int m_portIndex;
     string m_subscribeServiceName;
@@ -107,6 +126,14 @@ public:
     bool connect( const string& serviceName, GMainLoop* loop);
     LS::Handle* getHandle();
 
+    /*
+     * One request and its one reply, waited for on the main loop. False if
+     * there is no reply in timeoutMs, the hub refused the call or it could not
+     * be sent; otherwise reply is the parsed payload.
+     */
+    bool callSync(const string& uri, JValue& payload, const string& sessionId,
+                  int timeoutMs, JValue& reply);
+
 private:
 #ifdef SUPPORT_LEGACY_API
     LS::Handle* m_oldHandle;
@@ -125,6 +152,19 @@ public:
                             const string& name);
     static void logSubscription(const string& api, JValue& returnPayload,
                                 const string& name);
+};
+
+/* What every handler does with a message, in the form that cannot throw or meet a null. */
+class LunaUtil {
+public:
+    /* The parsed payload; a message without one, or with broken JSON, gives an invalid JValue. */
+    static JValue parsePayload(Message& message);
+
+    /* Reply to a request. A reply that cannot be sent is logged, not thrown. */
+    static void respond(Message& request, JValue& responsePayload);
+
+    /* text, or "" for a null: an anonymous client has no service name. */
+    static const char* orEmpty(const char* text) { return text ? text : ""; }
 };
 
 #endif /* LUNA_LUNACONNECTOR_H_ */
