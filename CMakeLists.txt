@@ -28,5 +28,11 @@ webos_configure_source_files(cfg ${PROJECT_SOURCE_DIR}/src/Environment.h)
 add_subdirectory(src/memorymanager)
 add_subdirectory(src/memstay)
 
+option(BUILD_TESTING "Build the unit tests (tests/)" OFF)
+if(BUILD_TESTING)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
 # Install
 webos_build_system_bus_files()
