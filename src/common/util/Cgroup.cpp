@@ -14,11 +14,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "Cgroup.h"
+#include "Number.h"
 
 #include <fstream>
 
 #include <boost/filesystem.hpp>
-#include <boost/algorithm/string.hpp>
 
 const string Cgroup::CGROUP_ROOT = "/sys/fs/cgroup/unified"; /* TODO: use memcg v2 */
 const string Cgroup::CGROUP_PROCS = "cgroup.procs";
@@ -41,10 +41,18 @@ string Cgroup::generatePath(const bool isHost, const string& uid)
 /* Fill p_comm_pids by iterating <path> recursively */
 void Cgroup::iterateDir(map<string, list<int>>& p_comm_pids, string path)
 {
-    for (auto &&x : boost::filesystem::directory_iterator(path)) {
-        if (boost::filesystem::is_directory(x.path())) {
-            iterateDir(p_comm_pids, x.path().string());
-        }
+    /*
+     * The error_code overloads: a cgroup that is not there, or one that goes
+     * away while it is being walked, is an everyday event and must not throw.
+     */
+    boost::system::error_code ec;
+    boost::filesystem::directory_iterator dir(path, ec), end;
+
+    while (!ec && dir != end) {
+        boost::system::error_code isDirEc;
+        if (boost::filesystem::is_directory(dir->path(), isDirEc) && !isDirEc)
+            iterateDir(p_comm_pids, dir->path().string());
+        dir.increment(ec);
     }
 
     string procs = path + "/" + CGROUP_PROCS;
@@ -54,22 +62,15 @@ void Cgroup::iterateDir(map<string, list<int>>& p_comm_pids, string path)
         return;
     }
 
-    while (true) {
-        list<int> pids;
-        string pid;
+    string key = boost::filesystem::path(path).filename().string();
+    string line;
 
-        if (!std::getline(ifs, pid))
-            break;
+    while (std::getline(ifs, line)) {
+        int pid = 0;
 
-        pids.push_back(stoi(pid));
+        if (!Number::parse(line, pid))
+            continue;
 
-        boost::filesystem::path comm_path{path.c_str()};
-        string key = comm_path.filename().string();
-
-        if (p_comm_pids.find(key) == p_comm_pids.end()) {
-            p_comm_pids.insert(make_pair(key, pids));
-        } else {
-            p_comm_pids[key].merge(pids);
-        }
+        p_comm_pids[key].push_back(pid);
     }
 }

@@ -8,8 +8,10 @@
             "service":"com.webos.service.memorymanager",
             "outbound": [
                 "com.webos.service.applicationmanager",
+                "com.webos.applicationManager",
                 "com.webos.notification",
-                "com.webos.service.account"
+                "com.webos.service.account",
+                "com.palm.webappmanager"
             ]
         }
     ]

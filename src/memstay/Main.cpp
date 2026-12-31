@@ -18,6 +18,7 @@
 #include <iostream>
 
 #include "MemStay.h"
+#include "util/Number.h"
 #include "util/Proc.h"
 
 using namespace std;
@@ -37,7 +38,6 @@ int main(int argc, char** argv)
     int unit = 1;
     int memUsageRate = -1; //locked mem usage raet
     int swapUsageRate = -1; // swap-outed mem usage rate
-    int opt;
 
     const char *const short_options = "hs:m:";
     const struct option long_options[] = {
@@ -55,15 +55,15 @@ int main(int argc, char** argv)
 
         switch (opt) {
             case 's':
-                swapUsageRate = stoi(optarg);
-                if ( swapUsageRate < 0 || swapUsageRate > 100) {
+                if (!Number::parse(optarg, swapUsageRate) || swapUsageRate < 0 || swapUsageRate > 100) {
                     cout << "[memstay] swapUsage should be percentage value(0-100)" << endl;
+                    return 1;
                 }
                 break;
             case 'm':
-                memUsageRate = stoi(optarg);
-                if ( memUsageRate < 0 || memUsageRate > 100) {
+                if (!Number::parse(optarg, memUsageRate) || memUsageRate < 0 || memUsageRate > 100) {
                     cout << "[memstay] memUsage should be percentage value(0-100)" << endl;
+                    return 1;
                 }
                 break;
             case 'h':

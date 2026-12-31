@@ -43,7 +43,7 @@ bool MemoryLevelNormal::keepLevel(long memAvail)
         return false;
 }
 
-void MemoryLevelNormal::action(string& errorText)
+void MemoryLevelNormal::action(string& /*errorText*/)
 {
 
 }
@@ -125,6 +125,14 @@ const string MemoryManager::m_serviceName = "com.webos.service.memorymanager";
 
 void MemoryManager::run()
 {
+    initialize();
+
+    Logger::normal("Start mainLoop", getClassName());
+    g_main_loop_run(m_mainLoop);
+}
+
+void MemoryManager::initialize()
+{
     m_memoryLevel = new MemoryLevelNormal;
 
     m_memoryMonitor = new MemoryMonitor();
@@ -135,15 +143,10 @@ void MemoryManager::run()
 
     m_sessionMonitor = new SessionMonitor();
     Logger::normal("SessionMonitor Initialized", getClassName());
-
-    Logger::normal("Start mainLoop", getClassName());
-    g_main_loop_run(m_mainLoop);
 }
 
 void MemoryManager::handleMemoryMonitorEvent(MonitorEvent& event)
 {
-    MemoryLevel *prev;
-    long memAvail;
     string errorText = "";
 
     // Currently we use AvailMemMonitor only
@@ -151,48 +154,61 @@ void MemoryManager::handleMemoryMonitorEvent(MonitorEvent& event)
         return;
 
     AvailMemMonitor& m = static_cast<AvailMemMonitor&>(event);
-    memAvail = m.getAvailable();
 
-    /* MemoryLevel changed */
-    if (!m_memoryLevel->keepLevel(memAvail)) {
-        prev = m_memoryLevel;
+    updateMemoryLevel(m.getAvailable());
+    m_memoryLevel->action(errorText);
+}
 
-        if (memAvail < SettingManager::getMemoryLevelCriticalEnter())
-            m_memoryLevel = new MemoryLevelCritical;
-        else if (memAvail < SettingManager::getMemoryLevelLowEnter())
-            m_memoryLevel = new MemoryLevelLow;
-        else
-            m_memoryLevel = new MemoryLevelNormal;
+bool MemoryManager::updateMemoryLevel(long memAvail)
+{
+    if (m_memoryLevel->keepLevel(memAvail))
+        return false;
 
-        Logger::normal("MemoryLevel changed from " + prev->toString() +
-                "to " + m_memoryLevel->toString(), getClassName());
+    /*
+     * At a level's own value the device is in that level, as keepLevel() has
+     * it: "<" here sent a device at exactly lowEnter from normal to normal.
+     */
+    MemoryLevel *next;
+    if (memAvail <= SettingManager::getMemoryLevelCriticalEnter())
+        next = new MemoryLevelCritical;
+    else if (memAvail <= SettingManager::getMemoryLevelLowEnter())
+        next = new MemoryLevelLow;
+    else
+        next = new MemoryLevelNormal;
 
-        m_lunaServiceProvider->postMemoryStatus();
-        m_lunaServiceProvider->raiseSignalLevelChanged(prev->toString(), m_memoryLevel->toString());
-
-        delete prev;
+    /* Can happen where scaling left a level's enter and exit values equal */
+    if (next->toString() == m_memoryLevel->toString()) {
+        delete next;
+        return false;
     }
 
-    m_memoryLevel->action(errorText);
+    MemoryLevel *prev = m_memoryLevel;
+    m_memoryLevel = next;
+
+    Logger::normal("MemoryLevel changed from " + prev->toString() +
+            " to " + m_memoryLevel->toString(), getClassName());
+
+    m_lunaServiceProvider->postMemoryStatus();
+    m_lunaServiceProvider->raiseSignalLevelChanged(prev->toString(), m_memoryLevel->toString());
+
+    delete prev;
+    return true;
+}
+
+string MemoryManager::getMemoryLevelName() const
+{
+    return m_memoryLevel ? m_memoryLevel->toString() : "";
 }
 
 void MemoryManager::print(JValue& printOut)
 {
-    int total = 0, available = 0;
-
     /* Get Meminfo */
     map<string, string> mInfo;
     Proc::getMemInfo(mInfo);
 
-    auto it = mInfo.find("MemTotal");
-    if (it != mInfo.end()) {
-        total = stoi(it->second) / 1024;
-    }
-
-    it = mInfo.find("MemAvailable");
-    if (it != mInfo.end()) {
-        available = stoi(it->second) / 1024;
-    }
+    /* MiB of a machine's memory fit an int with room to spare; JValue has no long */
+    int total = static_cast<int>(Proc::getMiB(mInfo, "MemTotal"));
+    int available = static_cast<int>(Proc::getAvailableMiB(mInfo));
 
     /* Organize "system" */
     JValue current = pbnjson::Object();
@@ -235,9 +251,9 @@ void MemoryManager::handleRuntimeChange(const string& appId, const string& insta
         m_lunaServiceProvider->postMemoryStatus();
 }
 
-bool MemoryManager::onMemoryPressured(MMBusComWebosMemoryManager1 *object, guint var)
+bool MemoryManager::onMemoryPressured(MMBusComWebosMemoryManager1* /*object*/, guint var)
 {
-    const int type_swap = 0, type_psi = 1;
+    const guint type_swap = 0, type_psi = 1;
     if (var == type_psi) { // we will handle PSI only
         MemoryManager* self = MemoryManager::getInstance();
         auto sessions = self->getSessionMonitor().getSessions();
@@ -278,47 +294,70 @@ bool MemoryManager::onRequireMemory(const int requiredMemory, string& errorText)
 
     /* Get Meminfo */
     Proc::getMemInfo(mInfo);
-    auto it = mInfo.find("MemAvailable");
-    long available = 0;
-    if (it != mInfo.end()) {
-        available = stol(it->second) / 1024;
-    }
+    long available = Proc::getAvailableMiB(mInfo);
 
     if (available - requested > SettingManager::getMemoryLevelCriticalEnter())
         return true;
 
     level = new MemoryLevelCritical;
     for (i = 0; i < m_retryCount; ++i) {
+        /*
+         * An app leaves the lists when SAM reports it stopped, so with none
+         * listed there is nothing left that closing could free. One more look
+         * at the memory then, not the rest of the retries: they kept the main
+         * loop, and with it the launch that asked, waiting for four seconds.
+         */
+        const bool nothingToClose = (countAllApps() == 0);
+
         level->action(errorText);
         /* TODO : wait progess... */
         this_thread::sleep_for(chrono::milliseconds(200));
 
         /* Get Meminfo */
         Proc::getMemInfo(mInfo);
-        it = mInfo.find("MemAvailable");
-        if (it != mInfo.end()) {
-            available = stol(it->second) / 1024;
-        }
+        available = Proc::getAvailableMiB(mInfo);
 
         if (available - requested > SettingManager::getMemoryLevelCriticalEnter()) {
             ret = true;
             break;
         }
+
+        if (nothingToClose)
+            break;
     }
     delete level;
+
+    /* "All apps were closed" is the reason of a failure; it is not one if that was enough */
+    if (ret)
+        errorText.clear();
+
     return ret;
+}
+
+int MemoryManager::countAllApps()
+{
+    auto sessions = m_sessionMonitor->getSessions();
+    int allAppCount = 0;
+
+    for (auto it = sessions.cbegin(); it != sessions.cend(); ++it)
+        allAppCount += it->second->m_runtime->countApp();
+
+    return allAppCount;
 }
 
 bool MemoryManager::registerSignal()
 {
     GDBusConnection *conn;
     GError *error = NULL;
-    guint arg1;
+
+    /* Once is enough; a second proxy would only leak the first */
+    if (m_proxy != NULL)
+        return true;
 
     conn = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
-    if (error != NULL) {
+    if (conn == NULL) {
         Logger::normal("Failed to get bus", getClassName());
-        g_error_free(error);
+        g_clear_error(&error);
         return false;
     }
 
@@ -329,10 +368,12 @@ bool MemoryManager::registerSignal()
                                   "/com/webos/MemoryManager1",
                                   NULL,
                                   &error);
+    /* The proxy holds its own reference to the connection */
+    g_object_unref(conn);
 
     if (m_proxy == NULL) {
         Logger::normal("Failed to create proxy", getClassName());
-        g_error_free(error);
+        g_clear_error(&error);
         return false;
     }
 
@@ -352,6 +393,7 @@ MemoryManager::MemoryManager()
     m_memoryMonitor = nullptr;
     m_sessionMonitor = nullptr;
     m_lunaServiceProvider = nullptr;
+    m_proxy = nullptr;
 
     if (registerSignal() == false)
         Logger::normal("Failed to register dbus signal", getClassName());
@@ -359,9 +401,12 @@ MemoryManager::MemoryManager()
 
 MemoryManager::~MemoryManager()
 {
-    g_main_loop_unref(m_mainLoop);
-
-    g_object_unref(m_proxy);
+    /* The session monitor's subscriptions and the monitor's timer go before what they call into */
+    delete m_sessionMonitor;
     delete m_memoryMonitor;
     delete m_lunaServiceProvider;
+    delete m_memoryLevel;
+
+    g_clear_object(&m_proxy);
+    g_main_loop_unref(m_mainLoop);
 }

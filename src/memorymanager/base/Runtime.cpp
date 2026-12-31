@@ -14,8 +14,6 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-#include <boost/tokenizer.hpp>
-#include <boost/filesystem.hpp>
 #include <boost/algorithm/string.hpp>
 #include <chrono>
 #include <thread>
@@ -27,7 +25,7 @@
 #include "util/Proc.h"
 #include "util/Logger.h"
 #include "util/Cgroup.h"
-#include "util/LinuxProcess.h"
+#include "util/Number.h"
 
 const string Runtime::WAM_SERVICE_ID = "webapp-mgr.service";
 const string Runtime::SAM_SERVICE_ID = "sam.service";
@@ -40,10 +38,12 @@ long BaseProcess::getPssValue(const int pid)
         return -1;
 
     auto it_pss = smaps.find("Pss");
-    if (it_pss == smaps.end())
+    long pss = 0;
+
+    if (it_pss == smaps.end() || !Number::parse(it_pss->second, pss) || pss < 0)
         return 0;
-    else
-        return stoul(it_pss->second);
+
+    return pss;
 }
 
 void Application::updateMemStat()
@@ -208,15 +208,19 @@ bool Runtime::reclaimMemory(bool critical)
     if (m_applications.empty())
         return false;
 
-    auto it = m_applications.front();
+    /*
+     * Copies, not references into the list: close() waits for SAM on the main
+     * loop, and an event handled while it waits may remove this very app.
+     */
+    const string appId = m_applications.front().getAppId();
+    const string instanceId = m_applications.front().getInstanceId();
 
-    if (it.getStatus() == "foreground" && !critical)
+    if (m_applications.front().getStatus() == "foreground" && !critical)
         return false;
 
-    if (m_session.m_sam->close(it.getAppId(), it.getInstanceId())) {
+    if (m_session.m_sam->close(appId, instanceId)) {
         MemoryManager* mm = MemoryManager::getInstance();
-        mm->handleRuntimeChange(it.getAppId(), it.getInstanceId(),
-                                RuntimeChange::APP_CLOSE);
+        mm->handleRuntimeChange(appId, instanceId, RuntimeChange::APP_CLOSE);
         return true;
     }
 
@@ -341,14 +345,23 @@ bool Runtime::updateApp(const string& appId, const string& instanceId,
     enum RuntimeChange change;
 
     if (event == "stop") {
-        m_applications.remove(*it);
+        /* The ids are parameters, not read back through it: erase() ends its life */
+        m_applications.erase(it);
         change = RuntimeChange::APP_REMOVE;
     } else {
         if (event == "foreground") {
             m_applications.splice(m_applications.end(), m_applications, it);
         } else {
+            /*
+             * In front of the last foreground app; at the end, as the most
+             * recently used one, if nothing is in the foreground.
+             */
             list<Application>::reverse_iterator rit = findFirstForeground();
-            m_applications.splice(--rit.base(), m_applications, it);
+            list<Application>::iterator pos = m_applications.end();
+            if (rit != m_applications.rend())
+                pos = --rit.base();
+            if (pos != it)
+                m_applications.splice(pos, m_applications, it);
         }
 
         it->setStatus(event);
@@ -356,7 +369,7 @@ bool Runtime::updateApp(const string& appId, const string& instanceId,
     }
 
     MemoryManager* mm = MemoryManager::getInstance();
-    mm->handleRuntimeChange(it->getAppId(), it->getInstanceId(), change);
+    mm->handleRuntimeChange(appId, instanceId, change);
     return true;
 }
 

@@ -14,6 +14,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#include <cstdlib>
 #include <iostream>
 #include <glib.h>
 
@@ -27,14 +28,14 @@
 
 using namespace std;
 
-int main(int argc, char** argv)
+int main(int /*argc*/, char** /*argv*/)
 {
     MemoryManager* mm;
     LunaConnector* lc;
 
     if (SettingManager::loadSetting() < 0) {
         Logger::error("Fail to load SettingManager", LOG_NAME);
-        return 0;
+        return EXIT_FAILURE;
     }
     Logger::normal("SettingManager Initialized", LOG_NAME);
 
@@ -45,13 +46,14 @@ int main(int argc, char** argv)
 #ifdef SUPPORT_LEGACY_API
     if (!lc->oldConnect(mm->getOldServiceName(), mm->getMainLoop())) {
         Logger::error("Fail to connect Luna-BUS (legacy)", LOG_NAME);
-        return 0;
+        return EXIT_FAILURE;
     }
 #endif
 
     if (!lc->connect(mm->getServiceName(), mm->getMainLoop())) {
+        /* Not 0: the unit restarts on failure, and the bus may just not be up yet */
         Logger::error("Fail to connect Luna-BUS", LOG_NAME);
-        return 0;
+        return EXIT_FAILURE;
     }
 
     mm->run();

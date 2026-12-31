@@ -86,6 +86,9 @@ public:
     virtual ~MemoryManager();
 
     void run();
+
+    /* What run() sets up before it enters the main loop */
+    void initialize();
 #ifdef SUPPORT_LEGACY_API
     const string& getOldServiceName() const { return m_oldServiceName; }
 #endif
@@ -95,6 +98,10 @@ public:
 
     /* Handle insternal events */
     void handleMemoryMonitorEvent(MonitorEvent& event);
+
+    /* Move to the level memAvail (MiB) calls for and announce it. True if the level changed. */
+    bool updateMemoryLevel(long memAvail);
+    string getMemoryLevelName() const;
     void handleRuntimeChange(const string& appId, const string& instanceId,
                              const enum RuntimeChange& change);
 
@@ -111,6 +118,8 @@ public:
 private:
     static const int m_defaultRequiredMemory = 120;
     static const int m_retryCount = 20;
+
+    int countAllApps();
 
     static bool onMemoryPressured(MMBusComWebosMemoryManager1 *object, guint var);
 

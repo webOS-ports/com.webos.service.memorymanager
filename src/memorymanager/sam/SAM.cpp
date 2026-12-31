@@ -19,6 +19,7 @@
 
 #include "util/JValueUtil.h"
 #include "util/Logger.h"
+#include "util/Number.h"
 
 #include <glib.h>
 
@@ -32,40 +33,18 @@ bool SAM::close(string appId, string instanceId)
     payload.put("id", appId);
     payload.put("tryToMakeScreenshot", true);
 
-    LS::Handle *handle = LunaConnector::getInstance()->getHandle();
-    const string uri = "luna://com.webos.service.applicationmanager/close";
+    const string uri = "luna://" + m_externalServiceName + "/close";
+    JValue responsePayload;
 
-    Call call;
-#if defined(ENABLE_SESSION)
-    if (m_session.getSessionId().empty()) {
-        call = handle->callOneReply(uri.c_str(), payload.stringify().c_str(),
-                                    (const char *)nullptr, (const char *)nullptr);
-    } else {
-        call = handle->callOneReply(uri.c_str(), payload.stringify().c_str(),
-                                    (const char *)nullptr, m_session.getSessionId().c_str());
-    }
-#else
-    call = handle->callOneReply(uri.c_str(), payload.stringify().c_str(),
-                                (const char *)nullptr);
-#endif
-
-    Message response = call.get(m_closeTimeOutMs);
-    if (!response) {
-        Logger::error("Error: No response from SAM in 5s", getClassName());
+    if (!LunaConnector::getInstance()->callSync(uri, payload, m_session.getSessionId(),
+                                                m_closeTimeOutMs, responsePayload))
         return false;
-    }
 
-    if (response.isHubError()) {
-        Logger::error("Error: " + string(response.getPayload()), getClassName());
-        return false;
-    }
-
-    JValue responsePayload = JDomParser::fromString(response.getPayload());
     bool returnValue = false;
 
     JValueUtil::getValue(responsePayload, "returnValue", returnValue);
     if (returnValue != true) {
-        Logger::error("Error: " + string(response.getPayload()), getClassName());
+        Logger::error("Error: " + responsePayload.stringify(), getClassName());
         return false;
     }
 
@@ -73,99 +52,138 @@ bool SAM::close(string appId, string instanceId)
     return true;
 }
 
-bool SAM::onGetAppLifeEvents(LSHandle *sh, LSMessage *msg, void *ctxt)
+/*
+ * The pid SAM reports for an app: "webprocessid" if it has one, else
+ * "processid". False if neither is a number, or the app has no process yet,
+ * which SAM reports as -1.
+ */
+bool SAM::getPid(const JValue& item, int& pid)
+{
+    string text = "", webPid = "";
+
+    JValueUtil::getValue(item, "processid", text);
+    JValueUtil::getValue(item, "webprocessid", webPid);
+
+    if (!webPid.empty())
+        text = std::move(webPid);
+
+    int parsed = -1;
+    if (!Number::parse(text, parsed) || parsed < 0)
+        return false;
+
+    pid = parsed;
+    return true;
+}
+
+bool SAM::onGetAppLifeEvents(LSHandle* /*sh*/, LSMessage *msg, void *ctxt)
 {
     SAM* p = static_cast<SAM*>(ctxt);
     Message response(msg);
-    JValue payload;
-    string appId = "", instanceId = "", event = "";
 
     if (response.isHubError())
         return true;
 
-    payload = JDomParser::fromString(response.getPayload());
+    JValue payload = LunaUtil::parsePayload(response);
     LunaLogger::logSubscription("getAppLifeEvnets", payload, "SAM");
+
+    p->handleAppLifeEvent(payload);
+    return true;
+}
+
+void SAM::handleAppLifeEvent(const JValue& payload)
+{
+    string appId = "", instanceId = "", event = "";
 
     JValueUtil::getValue(payload, "appId", appId);
     JValueUtil::getValue(payload, "instanceId", instanceId);
     JValueUtil::getValue(payload, "event", event);
 
     if (appId.empty())
-        return true;
+        return;
 
     /* Find App in Runtime */
-    if (p->m_session.m_runtime->updateApp(appId, instanceId, event))
-            return true;
+    if (m_session.m_runtime->updateApp(appId, instanceId, event))
+        return;
 
     /* If the app is not in runtime, search apps in list which wait to run */
-    auto it = p->m_appsWaitToRun.begin();
-    for (; it != p->m_appsWaitToRun.end(); ++it) {
+    auto it = m_appsWaitToRun.begin();
+    for (; it != m_appsWaitToRun.end(); ++it) {
         if (it->getAppId() == appId && it->getInstanceId() == instanceId)
             break;
     }
 
-    if (it == p->m_appsWaitToRun.end()) {
-        Application* app = new Application(instanceId, appId, "", event, -1);
-        p->m_appsWaitToRun.push_back(*app);
-        delete app;
-    } else {
-        it->setStatus(event);
+    /*
+     * An app that stops before it was ever seen running, a failed launch for
+     * one, will not come up in "running" any more. Keeping it would grow the
+     * list by one entry for each of those, for as long as the service runs.
+     */
+    if (event == "stop") {
+        if (it != m_appsWaitToRun.end())
+            m_appsWaitToRun.erase(it);
+        return;
     }
 
-    return true;
+    if (it == m_appsWaitToRun.end())
+        m_appsWaitToRun.push_back(Application(instanceId, appId, "", event, -1));
+    else
+        it->setStatus(event);
 }
 
-bool SAM::onRunning(LSHandle *sh, LSMessage *msg, void *ctxt)
+bool SAM::onRunning(LSHandle* /*sh*/, LSMessage *msg, void *ctxt)
 {
     SAM* p = static_cast<SAM*>(ctxt);
     Message response(msg);
-    JValue payload;
 
     if (response.isHubError())
         return true;
 
-    payload = JDomParser::fromString(response.getPayload());
+    JValue payload = LunaUtil::parsePayload(response);
     LunaLogger::logSubscription("running", payload, "SAM");
 
+    p->handleRunning(payload);
+    return true;
+}
+
+void SAM::handleRunning(const JValue& payload)
+{
+    JValue running;
+
+    if (!JValueUtil::getValue(payload, "running", running) || !running.isArray())
+        return;
+
     /* Make application vector with up-to-date runningList */
-    p->m_session.m_runtime->clearReservedPid();
-    for (JValue item : payload["running"].items()) {
-        string appId = "", instanceId = "", pid = "", webPid = "", appType = "";
+    m_session.m_runtime->clearReservedPid();
+    for (JValue item : running.items()) {
+        string appId = "", instanceId = "", appType = "";
+        int pid = -1;
 
         JValueUtil::getValue(item, "id", appId);
         JValueUtil::getValue(item, "instanceId", instanceId);
-        JValueUtil::getValue(item, "processid", pid);
-        JValueUtil::getValue(item, "webprocessid", webPid);
         JValueUtil::getValue(item, "appType", appType);
 
-        if (!webPid.empty())
-            pid = std::move(webPid);
-
         /* If pid not found, keep it in wait list (m_appsWaitToRun) */
-        if (pid.empty() || stoi(pid) < 0)
+        if (!getPid(item, pid))
             continue;
 
         /* To remove duplicated pid from Service list later */
-        p->m_session.m_runtime->addReservedPid(stoi(pid));
+        m_session.m_runtime->addReservedPid(pid);
 
         /* Move complete app instance to Runtime */
-        auto it = p->m_appsWaitToRun.begin();
-        for (; it != p->m_appsWaitToRun.end(); ++it) {
+        auto it = m_appsWaitToRun.begin();
+        for (; it != m_appsWaitToRun.end(); ++it) {
             if (it->getAppId() == appId && it->getInstanceId() == instanceId)
                 break;
         }
 
-        if (it == p->m_appsWaitToRun.end())
+        if (it == m_appsWaitToRun.end())
             continue;
 
-        it->setPid(stoi(pid));
+        it->setPid(pid);
         it->setType(appType);
-        p->m_session.m_runtime->addApp(*it);
-        p->m_session.m_runtime->printApp();
-        p->m_appsWaitToRun.erase(it);
+        m_session.m_runtime->addApp(*it);
+        m_session.m_runtime->printApp();
+        m_appsWaitToRun.erase(it);
     }
-
-    return true;
 }
 
 void SAM::initAppWaitToRun()
@@ -173,57 +191,40 @@ void SAM::initAppWaitToRun()
     JValue payload = pbnjson::Object();
     payload.put("subscribe", true);
 
-    LS::Handle *handle = LunaConnector::getInstance()->getHandle();
     const string uri = "luna://" + m_externalServiceName + "/running";
+    JValue responsePayload;
 
-    Call call;
-#if defined(ENABLE_SESSION)
-    if (m_session.getSessionId().empty()) {
-        call = handle->callOneReply(uri.c_str(), payload.stringify().c_str(),
-                                    (const char *)nullptr, (const char *)nullptr);
-    } else {
-        call = handle->callOneReply(uri.c_str(), payload.stringify().c_str(),
-                                    (const char *)nullptr, m_session.getSessionId().c_str());
-    }
-#else
-    call = handle->callOneReply(uri.c_str(), payload.stringify().c_str(),
-                                (const char *)nullptr);
-#endif
-
-    Message response = call.get(m_closeTimeOutMs);
-    if (!response) {
-        Logger::error("Error: No response from SAM in 5s", getClassName());
+    if (!LunaConnector::getInstance()->callSync(uri, payload, m_session.getSessionId(),
+                                                m_closeTimeOutMs, responsePayload))
         return;
-    }
 
-    if (response.isHubError()) {
-        Logger::error("Error: " + string(response.getPayload()), getClassName());
+    handleInitialRunning(responsePayload);
+}
+
+void SAM::handleInitialRunning(const JValue& responsePayload)
+{
+    JValue running;
+
+    if (!JValueUtil::getValue(responsePayload, "running", running) || !running.isArray())
         return;
-    }
 
-    JValue responsePayload = JDomParser::fromString(response.getPayload());
-
+    /* SAM is (back) up: what it reports now replaces what was waiting before */
+    m_appsWaitToRun.clear();
     m_session.m_runtime->clearReservedPid();
-    for (JValue item : responsePayload["running"].items()) {
-        string instanceId = "", appType = "", appId = "", pid = "", webPid = "";
+    for (JValue item : running.items()) {
+        string instanceId = "", appType = "", appId = "";
+        int pid = -1;
 
         JValueUtil::getValue(item, "instanceId", instanceId);
         JValueUtil::getValue(item, "id", appId);
         JValueUtil::getValue(item, "appType", appType);
-        JValueUtil::getValue(item, "processid", pid);
-        JValueUtil::getValue(item, "webprocessid", webPid);
-
-        if (!webPid.empty())
-            pid = std::move(webPid);
 
         /* To remove duplicated pid from Service list later */
-        m_session.m_runtime->addReservedPid(stoi(pid));
+        if (getPid(item, pid))
+            m_session.m_runtime->addReservedPid(pid);
 
-        Application *app = new Application(instanceId, appId, appType, "", stoi(pid));
-        m_appsWaitToRun.push_back(*app);
-        delete app;
+        m_appsWaitToRun.push_back(Application(instanceId, appId, appType, "", pid));
     }
-    return;
 }
 
 void SAM::initDefaultStatus()
@@ -231,41 +232,31 @@ void SAM::initDefaultStatus()
     JValue payload = pbnjson::Object();
     payload.put("subscribe", true);
 
-    LS::Handle *handle = LunaConnector::getInstance()->getHandle();
     const string uri = "luna://" + m_externalServiceName + "/getForegroundAppInfo";
+    JValue responsePayload;
 
-    Call call;
-#if defined(ENABLE_SESSION)
-    if (m_session.getSessionId().empty()) {
-        call = handle->callOneReply(uri.c_str(), payload.stringify().c_str(),
-                                    (const char *)nullptr, (const char *)nullptr);
-    } else {
-        call = handle->callOneReply(uri.c_str(), payload.stringify().c_str(),
-                                    (const char *)nullptr, m_session.getSessionId().c_str());
-    }
-#else
-    call = handle->callOneReply(uri.c_str(), payload.stringify().c_str(),
-                                (const char *)nullptr);
-#endif
-
-    Message response = call.get(m_closeTimeOutMs);
-    if (!response) {
-        Logger::error("Error: No response from SAM in 5s", getClassName());
+    if (!LunaConnector::getInstance()->callSync(uri, payload, m_session.getSessionId(),
+                                                m_closeTimeOutMs, responsePayload))
         return;
-    }
 
-    if (response.isHubError()) {
-        Logger::error("Error: " + string(response.getPayload()), getClassName());
-        return;
-    }
+    handleForegroundAppInfo(responsePayload);
+}
 
-    JValue responsePayload = JDomParser::fromString(response.getPayload());
-
+void SAM::handleForegroundAppInfo(const JValue& responsePayload)
+{
     string appId = "";
     JValueUtil::getValue(responsePayload, "appId", appId);
     m_session.m_runtime->setAppDefaultStatus(appId);
 
-    return;
+    /*
+     * The apps initAppWaitToRun() found are still waiting for the first
+     * "running" reply and have no status yet. Give them one here as well, or
+     * the foreground app enters the runtime as one that may be closed.
+     */
+    for (auto it = m_appsWaitToRun.begin(); it != m_appsWaitToRun.end(); ++it) {
+        if (it->getStatus().empty())
+            it->setStatus(it->getAppId() == appId ? "foreground" : "background");
+    }
 }
 
 void SAM::onConnected()

@@ -15,10 +15,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "Proc.h"
-#include "LinuxProcess.h"
-
-#include <boost/algorithm/string.hpp>
-#include <boost/regex.hpp>
+#include "Logger.h"
+#include "Number.h"
 
 #include <iostream>
 #include <sstream>
@@ -26,63 +24,79 @@
 
 #define LOG_NAME "PROC"
 
+string Proc::s_memInfoPath = "/proc/meminfo";
+
+void Proc::setMemInfoPath(const string& path)
+{
+    s_memInfoPath = path;
+}
+
+void Proc::parseKeyValues(istream& in, map<string, string>& out)
+{
+    std::string line;
+    while (std::getline(in, line))
+    {
+        std::string::size_type key_pos = line.find_first_not_of(' ');
+        std::string::size_type key_end = line.find(':');
+        if (key_pos == std::string::npos || key_end == std::string::npos || key_end <= key_pos)
+            continue;
+
+        std::string::size_type val_pos = line.find_first_not_of(" \t", key_end + 1);
+        if (val_pos == std::string::npos)
+            continue;
+        std::string::size_type val_end = line.find_first_of(" \t", val_pos);
+
+        /* Assign, do not insert: a caller refreshing its map must see the new value. */
+        out[line.substr(key_pos, key_end - key_pos)] = line.substr(val_pos, val_end - val_pos);
+    }
+}
+
 void Proc::getMemInfo(map<string, string>& mInfo)
 {
-    std::ifstream ifs("/proc/meminfo");
+    mInfo.clear();
 
+    std::ifstream ifs(s_memInfoPath);
     if (!ifs.is_open())
         return;
 
-    std::string line;
-    while(std::getline(ifs, line))
-    {
-        //Logger::debug("getMemInfo: line" + line);
-        std::wstring::size_type key_pos = line.find_first_not_of(' ');
-        std::wstring::size_type key_end = line.find(":");
-        std::wstring::size_type val_pos = line.find_first_not_of(' ', key_end + 1);
-        std::wstring::size_type val_end = line.find(' ', val_pos);
-        std::string key, val;
+    parseKeyValues(ifs, mInfo);
+}
 
-        key = line.substr(key_pos, key_end - key_pos);
-        val = line.substr(val_pos, val_end - val_pos);
+long Proc::getMiB(const map<string, string>& mInfo, const string& key, long fallback)
+{
+    auto it = mInfo.find(key);
+    long kb = 0;
 
-        //Logger::debug("getMemInfo: insert key " + key + ", value " + val);
-        mInfo.insert(make_pair(key, val));
-    }
-    ifs.close();
+    if (it == mInfo.end() || !Number::parse(it->second, kb) || kb < 0)
+        return fallback;
+
+    return kb / 1024;
+}
+
+long Proc::getAvailableMiB(const map<string, string>& mInfo)
+{
+    long available = getMiB(mInfo, "MemAvailable", -1);
+
+    if (available >= 0)
+        return available;
+
+    return getMiB(mInfo, "MemFree") + getMiB(mInfo, "Buffers") + getMiB(mInfo, "Cached");
 }
 
 bool Proc::getSmapsRollup(const int pid, map<string, string>& smaps_rollup)
 {
     string file = "/proc/" + to_string(pid) + "/smaps_rollup";
-    Logger::warning("getSmapsRollup: try open " + file);
     std::ifstream ifs(file);
 
     if (!ifs.is_open())
         return false;
 
+    /* The first line of smaps_rollup is the address range, not a key and a value */
     std::string line;
-
-    /* In case of smaps_rollup, pass first line */
     std::getline(ifs, line);
-    Logger::warning("getSmapsRollup: discard first line, " + line);
 
-    while(std::getline(ifs, line))
-    {
-        Logger::warning("getSmapsRollup: line" + line);
-        std::wstring::size_type key_pos = line.find_first_not_of(' ');
-        std::wstring::size_type key_end = line.find(":");
-        std::wstring::size_type val_pos = line.find_first_not_of(' ', key_end + 1);
-        std::wstring::size_type val_end = line.find(' ', val_pos);
-        std::string key, val;
-
-        key = line.substr(key_pos, key_end - key_pos);
-        val = line.substr(val_pos, val_end - val_pos);
-
-        Logger::warning("getSmapsRollup: insert key " + key + ", value " + val);
-        smaps_rollup.insert(make_pair(key, val));
-    }
-    ifs.close();
+    smaps_rollup.clear();
+    parseKeyValues(ifs, smaps_rollup);
 
     return true;
 }

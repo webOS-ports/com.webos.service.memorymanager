@@ -37,128 +37,60 @@ const string LunaServiceProvider::nameOldService = "com.webos.memorymanager";
 const string LunaServiceProvider::nameOldSignal = "com/webos/memory";
 #endif
 
-string LunaSubscriber::getSubscribeServiceName()
+/*
+ * The one place LunaSubscriber touches the bus. A subscription that cannot be
+ * made is logged and reported, not thrown: this runs inside bus callbacks.
+ */
+bool LunaSubscriber::callMultiReply(const string& uri, JValue& payload, LSFilterFunc callback,
+                                    void *ctxt, const string& sessionId, Call& port)
 {
-    return m_subscribeServiceName;
-}
+    LS::Handle *handle = LunaConnector::getInstance()->getHandle();
 
-bool LunaSubscriber::startSubscribe(const string& uri, LSFilterFunc callback,
-                                    void *ctxt, const string& sessionId)
-{
-    if (m_portIndex >= PORTMAX) {
-        Logger::error("Too many methods are subscribed. MAX=" + to_string(PORTMAX), "LunaSubscriber");
+    if (!handle) {
+        Logger::error("Not connected, cannot subscribe to " + uri, "LunaSubscriber");
         return false;
     }
 
-    LunaConnector* connector = LunaConnector::getInstance();
-    LS::Handle *handle = connector->getHandle();
-    JValue req = pbnjson::Object();
-
-    req.put("subscribe", true);
+    try {
 #if defined(ENABLE_SESSION)
-    if (sessionId.empty()) {
-        m_subscribePorts[m_portIndex] = handle->callMultiReply(uri.c_str(), req.stringify().c_str(),
-                                                 callback, ctxt, nullptr, nullptr);
-    } else {
-        m_subscribePorts[m_portIndex] = handle->callMultiReply(uri.c_str(), req.stringify().c_str(),
-                                                 callback, ctxt, nullptr, sessionId.c_str());
-    }
+        port = handle->callMultiReply(uri.c_str(), payload.stringify().c_str(), callback, ctxt,
+                                      nullptr, sessionId.empty() ? nullptr : sessionId.c_str());
 #else
-    if (m_portIndex >= 0) {
-        m_subscribePorts[m_portIndex] = handle->callMultiReply(uri.c_str(), req.stringify().c_str(),
-                                                 callback, ctxt, nullptr);
-    }
+        (void)sessionId;
+        port = handle->callMultiReply(uri.c_str(), payload.stringify().c_str(), callback, ctxt,
+                                      nullptr);
 #endif
-
-    m_portIndex++;
+    } catch (const LS::Error& e) {
+        Logger::error("Failed to subscribe to " + uri + ": " + e.what(), "LunaSubscriber");
+        return false;
+    }
 
     return true;
-}
-
-LunaSubscriber::LunaSubscriber(const string& serviceName,
-                               const string& sessionId)
-{
-    LunaConnector* connector = LunaConnector::getInstance();
-    LS::Handle *handle = connector->getHandle();
-
-    JValue req = pbnjson::Object();
-    const string uri = "luna://com.webos.service.bus/signal/registerServerStatus";
-
-    int i = 0;
-    for (; i < PORTMAX; ++i) {
-        m_subscribePorts[i].cancel();
-    }
-    m_portIndex = 0;
-    m_subscribeServiceName = serviceName;
-
-    req.put("serviceName", serviceName);
-    req.put("subscribe", true);
-
-    if (!sessionId.empty())
-        req.put("sessionId", sessionId);
-
-#if defined(ENABLE_SESSION)
-    m_subscribePorts[m_portIndex] = handle->callMultiReply(uri.c_str(), req.stringify().c_str(),
-                                            onStatusChange, this, nullptr, nullptr);
-#else
-    m_subscribePorts[m_portIndex] = handle->callMultiReply(uri.c_str(), req.stringify().c_str(),
-                                            onStatusChange, this, nullptr);
-#endif
-    m_portIndex++;
-}
-
-bool LunaSubscriber::onStatusChange(LSHandle* sh, LSMessage* msg, void* ctxt)
-{
-    LunaSubscriber *p = static_cast<LunaSubscriber*>(ctxt);
-
-    Message response(msg);
-    JValue payload = JDomParser::fromString(response.getPayload());
-
-    bool connected = true;;
-
-    if (!JValueUtil::getValue(payload, "connected", connected))
-        return true;
-
-    if (connected)
-        p->onConnected();
-    else
-        p->onDisconnected();
-
-    return true;
-}
-
-LunaSubscriber::~LunaSubscriber()
-{
-    int i = 0;
-    for (; i < PORTMAX; ++i) {
-        m_subscribePorts[i].cancel();
-    }
 }
 
 LSMethod LunaServiceProvider::methods[] = {
     {"requireMemory", LunaServiceProvider::requireMemory, LUNA_METHOD_FLAGS_NONE},
     {"getMemoryStatus", LunaServiceProvider::getMemoryStatus, LUNA_METHOD_FLAGS_NONE},
     {"getManagerEvent", LunaServiceProvider::getManagerEvent, LUNA_METHOD_FLAGS_NONE},
-    {nullptr, nullptr}
+    {nullptr, nullptr, LUNA_METHOD_FLAGS_NONE}
 };
 
 LSSignal LunaServiceProvider::signals[] = {
     {"levelChanged", LUNA_SIGNAL_FLAGS_NONE},
-    {nullptr}
+    {nullptr, LUNA_SIGNAL_FLAGS_NONE}
 };
 
-bool LunaServiceProvider::requireMemory(LSHandle* sh, LSMessage* msg, void* ctxt)
+bool LunaServiceProvider::requireMemory(LSHandle* /*sh*/, LSMessage* msg, void* /*ctxt*/)
 {
     MemoryManager* mm = MemoryManager::getInstance();
 
     Message request(msg);
-    JValue requestPayload = JDomParser::fromString(request.getPayload());
+    JValue requestPayload = LunaUtil::parsePayload(request);
     JValue responsePayload = pbnjson::Object();
     LunaLogger::logRequest(request, requestPayload, mm->getServiceName());
 
     /* Request handling */
     int requiredMemory = 0;
-    bool relaunch = false;
     bool returnValue = true;
     string errorText = "";
 
@@ -180,17 +112,17 @@ out:
 
     LunaLogger::logResponse(request, responsePayload, mm->getServiceName());
 
-    request.respond(responsePayload.stringify().c_str());
+    LunaUtil::respond(request, responsePayload);
     return true;
 }
 
-bool LunaServiceProvider::getMemoryStatus(LSHandle* sh, LSMessage* msg, void* ctxt)
+bool LunaServiceProvider::getMemoryStatus(LSHandle* /*sh*/, LSMessage* msg, void* ctxt)
 {
     LunaServiceProvider *p = static_cast<LunaServiceProvider*>(ctxt);
     MemoryManager* mm = MemoryManager::getInstance();
 
     Message request(msg);
-    JValue requestPayload = JDomParser::fromString(request.getPayload());
+    JValue requestPayload = LunaUtil::parsePayload(request);
     JValue responsePayload = pbnjson::Object();
     LunaLogger::logRequest(request, requestPayload, mm->getServiceName());
 
@@ -207,17 +139,17 @@ bool LunaServiceProvider::getMemoryStatus(LSHandle* sh, LSMessage* msg, void* ct
     responsePayload.put("returnValue", ret);
 
     LunaLogger::logResponse(request, responsePayload, mm->getServiceName());
-    request.respond(responsePayload.stringify().c_str());
+    LunaUtil::respond(request, responsePayload);
     return true;
 }
 
-bool LunaServiceProvider::getManagerEvent(LSHandle* sh, LSMessage* msg, void* ctxt)
+bool LunaServiceProvider::getManagerEvent(LSHandle* /*sh*/, LSMessage* msg, void* ctxt)
 {
     LunaServiceProvider *p = static_cast<LunaServiceProvider*>(ctxt);
     MemoryManager* mm = MemoryManager::getInstance();
 
     Message request(msg);
-    JValue requestPayload = JDomParser::fromString(request.getPayload());
+    JValue requestPayload = LunaUtil::parsePayload(request);
     JValue responsePayload = pbnjson::Object();
     LunaLogger::logRequest(request, requestPayload, mm->getServiceName());
 
@@ -267,7 +199,7 @@ out:
     responsePayload.put("returnValue", returnValue);
 
     LunaLogger::logResponse(request, responsePayload, mm->getServiceName());
-    request.respond(responsePayload.stringify().c_str());
+    LunaUtil::respond(request, responsePayload);
     return true;
 }
 
@@ -283,7 +215,11 @@ void LunaServiceProvider::raiseSignalLevelChanged(const string& prev,
     sig.put("previous", prev);
     sig.put("current", cur);
 
-    handle->sendSignal(uri.c_str(), sig.stringify().c_str(), false);
+    try {
+        handle->sendSignal(uri.c_str(), sig.stringify().c_str(), false);
+    } catch (const LS::Error& e) {
+        Logger::error(string("Failed to send levelChanged: ") + e.what(), getClassName());
+    }
 
 #ifdef SUPPORT_LEGACY_API
     raiseSignalThresholdChanged(prev, cur);
@@ -294,12 +230,12 @@ void LunaServiceProvider::raiseSignalLevelChanged(const string& prev,
 LSMethod LunaServiceProvider::oldMethods[] = {
     {"getCloseAppId", LunaServiceProvider::getCloseAppId, LUNA_METHOD_FLAGS_NONE},
     {"getCurrentMemState", LunaServiceProvider::getCurrentMemState, LUNA_METHOD_FLAGS_NONE},
-    {nullptr, nullptr}
+    {nullptr, nullptr, LUNA_METHOD_FLAGS_NONE}
 };
 
 LSSignal LunaServiceProvider::oldSignals[] = {
     {"thresholdChanged", LUNA_SIGNAL_FLAGS_NONE},
-    {nullptr}
+    {nullptr, LUNA_SIGNAL_FLAGS_NONE}
 };
 
 bool LunaServiceProvider::getCloseAppId(LSHandle* sh, LSMessage* msg, void* ctxt)
@@ -349,7 +285,11 @@ void LunaServiceProvider::raiseSignalThresholdChanged(const string& prev,
     if (found == false)
         sig.put("foregroundAppId", "");
 
-    handle->sendSignal(uri.c_str(), sig.stringify().c_str(), false);
+    try {
+        handle->sendSignal(uri.c_str(), sig.stringify().c_str(), false);
+    } catch (const LS::Error& e) {
+        Logger::error(string("Failed to send thresholdChanged: ") + e.what(), getClassName());
+    }
 }
 #endif
 
@@ -408,11 +348,50 @@ bool LunaConnector::connect(const string& serviceName,
 {
     try {
         m_handle = new LS::Handle(serviceName.c_str());
+        m_handle->attachToLoop(loop);
     } catch(const LS::Error& e) {
-        Logger::error("Fail to register to luna-bus", getClassName());
+        Logger::error(string("Fail to register to luna-bus: ") + e.what(), getClassName());
         return false;
     }
-    m_handle->attachToLoop(loop);
+
+    return true;
+}
+
+bool LunaConnector::callSync(const string& uri, JValue& payload, const string& sessionId,
+                             int timeoutMs, JValue& reply)
+{
+    if (!m_handle)
+        return false;
+
+    try {
+        Call call;
+#if defined(ENABLE_SESSION)
+        call = m_handle->callOneReply(uri.c_str(), payload.stringify().c_str(),
+                                      (const char *)nullptr,
+                                      sessionId.empty() ? nullptr : sessionId.c_str());
+#else
+        (void)sessionId;
+        call = m_handle->callOneReply(uri.c_str(), payload.stringify().c_str(),
+                                      (const char *)nullptr);
+#endif
+
+        Message response = call.get(timeoutMs);
+        if (!response) {
+            Logger::error("Error: No response from " + uri + " in " + to_string(timeoutMs) + "ms",
+                          getClassName());
+            return false;
+        }
+
+        if (response.isHubError()) {
+            Logger::error("Error: " + string(LunaUtil::orEmpty(response.getPayload())), getClassName());
+            return false;
+        }
+
+        reply = LunaUtil::parsePayload(response);
+    } catch (const LS::Error& e) {
+        Logger::error("Error: call to " + uri + " failed: " + e.what(), getClassName());
+        return false;
+    }
 
     return true;
 }
@@ -459,19 +438,38 @@ LunaServiceProvider::~LunaServiceProvider()
 
 }
 
+JValue LunaUtil::parsePayload(Message& message)
+{
+    const char *payload = message.getPayload();
+
+    if (!payload)
+        return JValue();
+
+    return JDomParser::fromString(payload);
+}
+
+void LunaUtil::respond(Message& request, JValue& responsePayload)
+{
+    try {
+        request.respond(responsePayload.stringify().c_str());
+    } catch (const LS::Error& e) {
+        Logger::error(string("Failed to respond: ") + e.what(), "LunaServiceProvider");
+    }
+}
+
 void LunaLogger::logRequest(Message& request, JValue& requestPayload,
                                const string& name)
 {
-    Logger::normal("[Request] API(" + string(request.getMethod()) +
-                   ") Client(" + string(request.getSenderServiceName())+ ")\n" +
+    Logger::normal("[Request] API(" + string(LunaUtil::orEmpty(request.getMethod())) +
+                   ") Client(" + string(LunaUtil::orEmpty(request.getSenderServiceName()))+ ")\n" +
                    requestPayload.stringify("    ").c_str(), name);
 }
 
 void LunaLogger::logResponse(Message& request, JValue& responsePayload,
                                 const string& name)
 {
-    Logger::normal("[Response] API(" + string(request.getMethod()) +
-                   ") Client(" + string(request.getSenderServiceName())+ ")\n" +
+    Logger::normal("[Response] API(" + string(LunaUtil::orEmpty(request.getMethod())) +
+                   ") Client(" + string(LunaUtil::orEmpty(request.getSenderServiceName()))+ ")\n" +
                    responsePayload.stringify("    ").c_str(), name);
 }
 

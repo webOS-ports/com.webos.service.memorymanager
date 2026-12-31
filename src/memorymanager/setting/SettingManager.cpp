@@ -16,9 +16,11 @@
 
 #include "SettingManager.h"
 #include "util/Logger.h"
+#include "util/Proc.h"
 
 #include <glib.h>
-#include <strings.h>
+#include <cstdlib>
+#include <cstring>
 #include <unistd.h>
 #include <pbnjson.h>
 
@@ -47,6 +49,30 @@ void SettingManager::initEnv()
     m_memoryLevelLowExit = 380;
     m_memoryLevelCriticalEnter = 200;
     m_memoryLevelCriticalExit = 230;
+
+    map<string, string> mInfo;
+    Proc::getMemInfo(mInfo);
+    scaleLevels(Proc::getMiB(mInfo, "MemTotal"));
+}
+
+/*
+ * The levels initEnv() sets are absolute and suit a device with 2 GiB or more.
+ * On a smaller one they are most of what is ever available: an 824 MiB tablet
+ * with its UI up has about 350 MiB available, so it sits in "low" for good, and
+ * requireMemory then refuses every launch with "Failed to reclaim required
+ * memory". Scale them with the memory the device has.
+ */
+void SettingManager::scaleLevels(long totalMiB)
+{
+    const long referenceMiB = 2048;
+
+    if (totalMiB <= 0 || totalMiB >= referenceMiB)
+        return;
+
+    m_memoryLevelLowEnter = static_cast<int>(m_memoryLevelLowEnter * totalMiB / referenceMiB);
+    m_memoryLevelLowExit = static_cast<int>(m_memoryLevelLowExit * totalMiB / referenceMiB);
+    m_memoryLevelCriticalEnter = static_cast<int>(m_memoryLevelCriticalEnter * totalMiB / referenceMiB);
+    m_memoryLevelCriticalExit = static_cast<int>(m_memoryLevelCriticalExit * totalMiB / referenceMiB);
 }
 
 int SettingManager::getMemoryLevelLowEnter()

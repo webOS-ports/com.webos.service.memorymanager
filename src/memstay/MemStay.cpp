@@ -20,21 +20,19 @@
 
 MemStay::MemStay()
     : m_allocationSize(0),
-      m_allocMemBlockCnt(0),
-      m_allocSwapBlockCnt(0),
-      m_occupiedMemBlockCnt(0),
-      m_occupiedSwapBlockCnt(0),
       m_interval(0),
       m_timer(-1),
-      m_targetMemBlockCnt(0),
+      m_unit(0),
+      m_allocMemBlockCnt(0),
+      m_occupiedMemBlockCnt(0),
       m_targetMemUsageBlock(0),
       m_targetMemUsageRate(-1),
-      m_targetSwapBlockCnt(0),
+      m_totalMemBlock(0),
+      m_allocSwapBlockCnt(0),
+      m_occupiedSwapBlockCnt(0),
       m_targetSwapUsageBlock(0),
       m_targetSwapUsageRate(-1),
-      m_totalMemBlock(0),
-      m_totalSwapBlock(0),
-      m_unit(0)
+      m_totalSwapBlock(0)
 {
 }
 
@@ -64,11 +62,9 @@ void MemStay::setSwapUsageRate(float swapUsageRate)
 
 void MemStay::configure()
 {
-    long targetMemBlock;
     long totalMem = 0, freeMem = 0;
     long freeMemBlock = 0;
 
-    long targetSwapBlock = 0;
     long totalSwap = 0, freeSwap = 0;
     long freeSwapBlock = 0;
 
@@ -76,24 +72,12 @@ void MemStay::configure()
 
     Proc::getMemInfo(mInfo);
 
-    auto it = mInfo.find("SwapTotal");
-    if (it != mInfo.end()) {
-        totalSwap = stol(it->second) / 1024;
-    }
-    it = mInfo.find("SwapFree");
-    if (it != mInfo.end()) {
-        freeSwap = stol(it->second) / 1024;
-    }
+    totalSwap = Proc::getMiB(mInfo, "SwapTotal");
+    freeSwap = Proc::getMiB(mInfo, "SwapFree");
 
-    it = mInfo.find("MemTotal");
-    if (it != mInfo.end()) {
-        totalMem = stol(it->second) / 1024;
-    }
+    totalMem = Proc::getMiB(mInfo, "MemTotal");
 
-    it = mInfo.find("MemAvailable");
-    if (it != mInfo.end()) {
-        freeMem = stol(it->second) / 1024;
-    }
+    freeMem = Proc::getAvailableMiB(mInfo);
 
     if (m_targetSwapUsageRate > 0) {
         m_totalSwapBlock = totalSwap / m_unit; // MB based on m_unit
@@ -129,7 +113,7 @@ void MemStay::configure()
     }
 }
 
-gboolean MemStay::_tick_1sec(gpointer data)
+gboolean MemStay::_tick_1sec(gpointer /*data*/)
 {
     long freeMem = 0;
     long freeSwap = 0;
@@ -139,35 +123,20 @@ gboolean MemStay::_tick_1sec(gpointer data)
 
     Proc::getMemInfo(mInfo);
 
-    auto it = mInfo.find("SwapTotal");
-    if (it != mInfo.end()) {
-        totalSwap = stol(it->second) / 1024;
-    }
+    totalSwap = Proc::getMiB(mInfo, "SwapTotal");
 
-    it = mInfo.find("SwapFree");
-    if (it != mInfo.end()) {
-        freeSwap = stol(it->second) / 1024;
-    }
+    freeSwap = Proc::getMiB(mInfo, "SwapFree");
 
-    it = mInfo.find("MemTotal");
-    if (it != mInfo.end()) {
-        totalMem = stol(it->second) / 1024;
-    }
+    totalMem = Proc::getMiB(mInfo, "MemTotal");
 
-    it = mInfo.find("MemAvailable");
-    if (it != mInfo.end()) {
-        freeMem = stol(it->second) / 1024;
-    }
-
-    int size = MemStay::getInstance().m_unit * 1024 * 1024;
-    void* buffer = NULL;
+    freeMem = Proc::getAvailableMiB(mInfo);
 
     MemStay::getInstance().print( (totalSwap == 0)? 0 : (100 * (totalSwap - freeSwap) / totalSwap), (totalMem == 0)? 0 : (100 * (totalMem - freeMem) / totalMem));
 
     return G_SOURCE_CONTINUE;
 }
 
-gboolean MemStay::_tick(gpointer data)
+gboolean MemStay::_tick(gpointer /*data*/)
 {
     static int memDone = 0;
     long freeMem = 0;
@@ -179,30 +148,18 @@ gboolean MemStay::_tick(gpointer data)
 
     Proc::getMemInfo(mInfo);
 
-    auto it = mInfo.find("SwapTotal");
-    if (it != mInfo.end()) {    
-        totalSwap = stol(it->second) / 1024;
-    }
-    
-    it = mInfo.find("SwapFree");    
-    if (it != mInfo.end()) {
-        freeSwap = stol(it->second) / 1024;
-    }
+    totalSwap = Proc::getMiB(mInfo, "SwapTotal");
 
-    it = mInfo.find("MemTotal");
-    if (it != mInfo.end()) {
-        totalMem = stol(it->second) / 1024;
-    }
+    freeSwap = Proc::getMiB(mInfo, "SwapFree");
 
-    it = mInfo.find("MemAvailable");
-    if (it != mInfo.end()) {    
-        freeMem = stol(it->second) / 1024;
-    }
+    totalMem = Proc::getMiB(mInfo, "MemTotal");
+
+    freeMem = Proc::getAvailableMiB(mInfo);
 
     int size = MemStay::getInstance().m_unit * 1024 * 1024;
     void* buffer = NULL;
 
-    if (swapDone == 0 && (MemStay::getInstance().m_targetSwapUsageRate > 0) 
+    if (swapDone == 0 && (MemStay::getInstance().m_targetSwapUsageRate > 0)
                       && (MemStay::getInstance().m_allocSwapBlockCnt < MemStay::getInstance().m_targetSwapUsageBlock)) {
         buffer = mmap(NULL, size, PROT_READ | PROT_WRITE,
             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
