@@ -94,3 +94,34 @@ TEST(SettingManager, ReadsTheSessionSwitchFromTheEnvironment)
     EXPECT_FALSE(SettingManager::getSessionEnabled());
     EXPECT_FALSE(SettingManager::getSingleAppPolicy());
 }
+
+/* [KeepAlive] Applications of luna.conf; luna-platform.conf is read after it and replaces it */
+TEST(SettingManager, ReadsTheAppsThatAreKeptRunning)
+{
+    TestSupport::KeepAliveFile base("[General]\nx=1\n\n[KeepAlive]\nApplications=a.phone;a.mail\n");
+
+    EXPECT_TRUE(SettingManager::isKeepAliveApp("a.phone"));
+    EXPECT_TRUE(SettingManager::isKeepAliveApp("a.mail"));
+    EXPECT_FALSE(SettingManager::isKeepAliveApp("a.pho"));
+    EXPECT_FALSE(SettingManager::isKeepAliveApp(""));
+
+    {
+        TestSupport::KeepAliveFile platform("[KeepAlive]\nApplications=b.only\n");
+        SettingManager::loadKeepAliveApps({ base.path(), platform.path() });
+        EXPECT_TRUE(SettingManager::isKeepAliveApp("b.only"));
+        EXPECT_FALSE(SettingManager::isKeepAliveApp("a.phone"));
+    }
+
+    {
+        /* A later file without the list, one that is not a key file, and one that is not there */
+        TestSupport::KeepAliveFile other("[General]\ny=2\n");
+        TestSupport::KeepAliveFile broken("no key file\n\x01\x02");
+        SettingManager::loadKeepAliveApps({ base.path(), other.path(), broken.path(),
+                                            "/nonexistent/luna-platform.conf" });
+        EXPECT_TRUE(SettingManager::isKeepAliveApp("a.phone"));
+        EXPECT_FALSE(SettingManager::isKeepAliveApp("b.only"));
+    }
+
+    SettingManager::loadKeepAliveApps({});
+    EXPECT_FALSE(SettingManager::isKeepAliveApp("a.phone"));
+}

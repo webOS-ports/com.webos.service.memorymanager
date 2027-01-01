@@ -24,6 +24,7 @@
 
 #include "FakeLuna.h"
 #include "TestSupport.h"
+#include "audio/AudioStreams.h"
 #include "base/Runtime.h"
 #include "sam/SAM.h"
 #include "session/Session.h"
@@ -49,13 +50,25 @@ protected:
     void TearDown() override
     {
         delete m_session;
+        AudioStreams::getInstance()->setActive({});
         FakeLuna::reset();
     }
 
-    void add(const string& appId, const string& status)
+    void add(const string& appId, const string& status, int pid = 0, const string& type = "web")
     {
-        Application app("i-" + appId, appId, "web", status, 1000);
+        Application app("i-" + appId, appId, type, status, pid > 0 ? pid : TestSupport::freePid());
         m_runtime->addApp(app);
+    }
+
+    /* The app ids SAM was asked to close, in that order */
+    static vector<string> closed()
+    {
+        vector<string> ids;
+        for (const auto& call : FakeLuna::syncCalls) {
+            if (call.uri == "luna://com.webos.service.applicationmanager/close")
+                ids.push_back(json(call.payload)["id"].asString());
+        }
+        return ids;
     }
 
     Session* m_session;
@@ -157,15 +170,16 @@ TEST_F(RuntimeTest, StopRemovesAnApp)
     EXPECT_FALSE(m_runtime->updateApp("b", "i-b", "stop"));
 }
 
-TEST_F(RuntimeTest, ReclaimClosesTheFrontApp)
+TEST_F(RuntimeTest, ReclaimClosesTheAppLongestInTheBackground)
 {
-    EXPECT_FALSE(m_runtime->reclaimMemory(true));
+    EXPECT_FALSE(m_runtime->reclaimMemory());
 
     add("old", "background");
+    add("newer", "background");
     add("fg", "foreground");
     FakeLuna::reset();
 
-    EXPECT_TRUE(m_runtime->reclaimMemory(false));
+    EXPECT_TRUE(m_runtime->reclaimMemory());
 
     ASSERT_EQ(1u, FakeLuna::syncCalls.size());
     EXPECT_EQ("luna://com.webos.service.applicationmanager/close", FakeLuna::syncCalls[0].uri);
@@ -179,52 +193,175 @@ TEST_F(RuntimeTest, ReclaimClosesTheFrontApp)
     EXPECT_EQ("i-old", FakeLuna::killed[0].second);
 
     /* It stays listed until SAM reports that it stopped */
-    EXPECT_EQ(2, m_runtime->countApp());
+    EXPECT_EQ(3, m_runtime->countApp());
 }
 
-TEST_F(RuntimeTest, ReclaimSparesTheForegroundAppUnlessCritical)
+/* Whatever the user sees, or is about to see, is not closed, also when nothing else is left */
+TEST_F(RuntimeTest, ReclaimOnlyClosesWhatIsInTheBackground)
 {
+    add("starting", "launch");
+    add("splash", "splash");
+    add("unknown", "");
     add("fg", "foreground");
     FakeLuna::reset();
 
-    EXPECT_FALSE(m_runtime->reclaimMemory(false));
+    EXPECT_FALSE(m_runtime->reclaimMemory());
     EXPECT_TRUE(FakeLuna::syncCalls.empty());
 
-    EXPECT_TRUE(m_runtime->reclaimMemory(true));
-    ASSERT_EQ(1u, FakeLuna::killed.size());
-    EXPECT_EQ("fg", FakeLuna::killed[0].first);
+    add("paused", "pause");
+    add("preloaded", "preload");
+    add("bg", "background");
+
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_FALSE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"paused", "preloaded", "bg"}), closed());
 }
 
-TEST_F(RuntimeTest, ReclaimReportsWhatSamRefused)
+/*
+ * The memory comes back when the app is gone, not when it is asked to go: the
+ * next one is not asked before that, or two are closed where one is enough.
+ */
+TEST_F(RuntimeTest, ReclaimWaitsForTheAppToBeGone)
 {
-    add("old", "background");
+    TestSupport::CloseTiming timing(5000, 15000, 150);
+    TestSupport::ChildProcess process;
+    ASSERT_GT(process.pid(), 0);
+
+    add("old", "background", process.pid());
+    add("newer", "background");
     FakeLuna::reset();
 
-    FakeLuna::onSyncCall = [](const FakeLuna::SyncCall&, pbnjson::JValue& reply) {
-        reply = json("{\"returnValue\":false,\"errorText\":\"no\"}");
-        return true;
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    g_usleep(200 * 1000);
+    /* Still there, however long the memory would have had to come back */
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"old"}), closed());
+
+    /* Ended but not collected: a zombie holds no memory, and counts as gone */
+    process.end();
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"old"}), closed());
+
+    /* And its memory has had the time to come back */
+    g_usleep(200 * 1000);
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"old", "newer"}), closed());
+
+    /* "newer" has no process: gone at once, then the wait for its memory */
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    g_usleep(200 * 1000);
+    EXPECT_FALSE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"old", "newer"}), closed());
+}
+
+/* An app that does not go: the next one is asked after a while, and it again later on */
+TEST_F(RuntimeTest, ReclaimDoesNotWaitForEverForAnAppThatStays)
+{
+    TestSupport::CloseTiming timing(150, 500, 0);
+    TestSupport::ChildProcess process;
+    ASSERT_GT(process.pid(), 0);
+
+    add("stays", "background", process.pid());
+    add("newer", "background");
+    FakeLuna::reset();
+
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"stays"}), closed());
+
+    g_usleep(200 * 1000);
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"stays", "newer"}), closed());
+
+    /* Both were asked a moment ago */
+    EXPECT_FALSE(m_runtime->reclaimMemory());
+
+    g_usleep(550 * 1000);
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"stays", "newer", "stays"}), closed());
+}
+
+/* An app the user brought back is not "being closed" any more */
+TEST_F(RuntimeTest, AnAppThatCameBackMayBeClosedAgain)
+{
+    add("app", "background");
+    FakeLuna::reset();
+
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_FALSE(m_runtime->reclaimMemory());
+
+    EXPECT_TRUE(m_runtime->updateApp("app", "i-app", "foreground"));
+    EXPECT_FALSE(m_runtime->reclaimMemory());
+    EXPECT_TRUE(m_runtime->updateApp("app", "i-app", "background"));
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"app", "app"}), closed());
+}
+
+TEST_F(RuntimeTest, ReclaimSparesAnAppThatPlaysOrRecords)
+{
+    const int playing = TestSupport::freePid();
+
+    add("player", "background", playing, "native");
+    add("other", "background", 0, "native");
+    FakeLuna::reset();
+
+    AudioStreams::getInstance()->setActive({ { playing, "player" } });
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_FALSE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"other"}), closed());
+
+    /* It stopped playing */
+    AudioStreams::getInstance()->setActive({});
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"other", "player"}), closed());
+}
+
+/* Web apps play through WebAppMgr: which one of them it is cannot be told */
+TEST_F(RuntimeTest, ReclaimSparesEveryWebAppWhileWebAppMgrPlays)
+{
+    add("web1", "background", 0, "web");
+    add("native", "background", 0, "native");
+    add("web2", "background", 0, "web");
+    FakeLuna::reset();
+
+    AudioStreams::getInstance()->setActive({ { TestSupport::freePid(), "WebAppMgr" } });
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_FALSE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"native"}), closed());
+}
+
+/*
+ * SAM refuses, does not answer, or answers something else: nothing is
+ * announced as closed. The app counts as asked all the same, so that the same
+ * one is not asked over and over.
+ */
+TEST_F(RuntimeTest, ReclaimAnnouncesNothingThatSamRefused)
+{
+    const char* const replies[] = {
+        "{\"returnValue\":false,\"errorText\":\"no\"}", nullptr, "[]", "not json"
     };
-    EXPECT_FALSE(m_runtime->reclaimMemory(true));
 
-    /* No reply at all */
-    FakeLuna::onSyncCall = [](const FakeLuna::SyncCall&, pbnjson::JValue&) { return false; };
-    EXPECT_FALSE(m_runtime->reclaimMemory(true));
+    for (const char* text : replies) {
+        add("old", "background");
+        FakeLuna::reset();
 
-    /* A reply that is not what SAM sends */
-    FakeLuna::onSyncCall = [](const FakeLuna::SyncCall&, pbnjson::JValue& reply) {
-        reply = json("[]");
-        return true;
-    };
-    EXPECT_FALSE(m_runtime->reclaimMemory(true));
+        FakeLuna::onSyncCall = [text](const FakeLuna::SyncCall&, pbnjson::JValue& reply) {
+            if (!text)
+                return false;
+            reply = json(text);
+            return true;
+        };
+        EXPECT_NO_THROW(EXPECT_TRUE(m_runtime->reclaimMemory()));
+        EXPECT_EQ(1u, FakeLuna::syncCalls.size());
+        EXPECT_FALSE(m_runtime->reclaimMemory());
+        EXPECT_EQ(1u, FakeLuna::syncCalls.size());
+        EXPECT_TRUE(FakeLuna::killed.empty());
 
-    /* A reply that is not JSON */
-    FakeLuna::onSyncCall = [](const FakeLuna::SyncCall&, pbnjson::JValue& reply) {
-        reply = json("not json");
-        return true;
-    };
-    EXPECT_NO_THROW(EXPECT_FALSE(m_runtime->reclaimMemory(true)));
-
-    EXPECT_TRUE(FakeLuna::killed.empty());
+        EXPECT_TRUE(m_runtime->updateApp("old", "i-old", "stop"));
+    }
 }
 
 /* SAM's stop event for the app arrives while close() waits for SAM's reply */
@@ -240,11 +377,48 @@ TEST_F(RuntimeTest, ReclaimSurvivesTheAppStoppingMeanwhile)
         return true;
     };
 
-    EXPECT_TRUE(m_runtime->reclaimMemory(true));
+    EXPECT_TRUE(m_runtime->reclaimMemory());
     ASSERT_EQ(1u, FakeLuna::killed.size());
     EXPECT_EQ("old", FakeLuna::killed[0].first);
     EXPECT_EQ("i-old", FakeLuna::killed[0].second);
     EXPECT_EQ(0, m_runtime->countApp());
+}
+
+/* The memory monitor's tick comes in while close() waits for SAM's reply */
+TEST_F(RuntimeTest, ReclaimDoesNotCloseASecondAppFromWithinTheFirst)
+{
+    TestSupport::CloseTiming timing(5000, 15000, 5000);
+
+    add("old", "background");
+    add("newer", "background");
+    FakeLuna::reset();
+
+    Runtime* runtime = m_runtime;
+    FakeLuna::onSyncCall = [runtime](const FakeLuna::SyncCall&, pbnjson::JValue& reply) {
+        EXPECT_TRUE(runtime->reclaimMemory());
+        reply = json("{\"returnValue\":true}");
+        return true;
+    };
+
+    EXPECT_TRUE(m_runtime->reclaimMemory());
+    EXPECT_EQ((vector<string>{"old"}), closed());
+}
+
+/* A web app gets another renderer when its own one ended */
+TEST_F(RuntimeTest, AnAppsPidFollowsItsRenderer)
+{
+    add("app", "background", 4200001);
+    add("other", "background", 4200002);
+
+    m_runtime->updateAppPid("app", "i-app", 4200003);
+    m_runtime->updateAppPid("nobody", "i-nobody", 4200004);
+    m_runtime->updateAppPid("other", "i-app", 4200005);
+
+    pbnjson::JValue apps = pbnjson::Array();
+    m_runtime->printApp(apps);
+    ASSERT_EQ(2, apps.arraySize());
+    EXPECT_EQ(4200003, apps[0]["pid"].asNumber<int>());
+    EXPECT_EQ(4200002, apps[1]["pid"].asNumber<int>());
 }
 
 TEST_F(RuntimeTest, DefaultStatusMarksTheForegroundApp)
@@ -261,7 +435,7 @@ TEST_F(RuntimeTest, DefaultStatusMarksTheForegroundApp)
 
 TEST_F(RuntimeTest, PrintsItsApps)
 {
-    add("a", "background");
+    add("a", "background", 4200010);
 
     pbnjson::JValue apps = pbnjson::Array();
     m_runtime->printApp(apps);
@@ -271,7 +445,7 @@ TEST_F(RuntimeTest, PrintsItsApps)
     EXPECT_EQ("i-a", apps[0]["instanceId"].asString());
     EXPECT_EQ("background", apps[0]["status"].asString());
     EXPECT_EQ("web", apps[0]["type"].asString());
-    EXPECT_EQ(1000, apps[0]["pid"].asNumber<int>());
+    EXPECT_EQ(4200010, apps[0]["pid"].asNumber<int>());
     EXPECT_EQ("0", apps[0]["pss"].asString());
 
     EXPECT_NO_THROW(m_runtime->printApp());
